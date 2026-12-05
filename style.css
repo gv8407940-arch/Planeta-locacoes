@@ -1646,3 +1646,9 @@ body.menu-open {
     display: none !important;
   }
 }
+.availability-conflicts {
+  max-height: 12rem;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+  overscroll-behavior: contain;
+}

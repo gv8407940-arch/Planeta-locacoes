@@ -744,7 +744,7 @@
           <div class="metric"><span>Devolvido</span><strong>${stats.returned}</strong></div>
           <div class="metric"><span>Indisponível</span><strong>${stats.unavailable}</strong></div>
         </div>
-        ${conflictText ? `<p class="muted-text"><strong>Uso no período:</strong><br>${conflictText}</p>` : `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`}
+        ${conflictText ? `<div class="muted-text"><strong>Uso no período:</strong><div class="availability-conflicts" tabindex="0">${conflictText}</div></div>` : `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`}
         <p class="muted-text">Valor padrão: <strong>${formatMoney(item.defaultPrice || 0)}</strong></p>
         <div class="card-actions">
           <button type="button" data-action="edit-item" data-id="${item.id}">Editar</button>
@@ -1783,6 +1783,13 @@
             <span class="badge">${PAYMENT_STATUS[settlement.status] || settlement.status || "-"}</span>
           </div>
         </div>
+        ${rental.status === "quote" ? `
+          <section class="detail-section">
+            <p class="muted-text">Este orçamento não ocupa o estoque. Confirme a reserva para bloquear os itens nas datas do pedido.</p>
+            <div class="card-actions">
+              <button class="primary-action" type="button" data-action="confirm-reservation">Confirmar reserva</button>
+            </div>
+          </section>` : ""}
 
         <section class="detail-section">
           <h4>Dados do cliente</h4>
@@ -1849,9 +1856,21 @@
 
   function openRentalDetailsModal(rental) {
     openModal("Detalhes da locação", renderRentalDetailsContent(rental));
-    $(".rental-detail-actions", $("#modalRoot")).addEventListener("click", async (event) => {
-      const button = event.target.closest("button[data-action]");
+    $(".rental-detail-modal", $("#modalRoot")).addEventListener("click", async (event) => {
+      const button = event.target.closest(".rental-detail-actions button[data-action], button[data-action='confirm-reservation']");
       if (!button) {
+        return;
+      }
+
+      if (button.dataset.action === "confirm-reservation") {
+        button.disabled = true;
+        try {
+          if (await confirmSavedQuote(rental.id) && button.isConnected) {
+            openRentalDetailsModal(getRental(rental.id));
+          }
+        } finally {
+          button.disabled = false;
+        }
         return;
       }
 
@@ -2297,6 +2316,41 @@
     $("#rentalDailyPricingToggle").checked = state.dailyPricingEnabled;
     renderRentalItemsEditor();
     showView("new-rental");
+  }
+
+  async function confirmSavedQuote(rentalId) {
+    try {
+      await loadAll();
+      const rental = getRental(rentalId);
+      if (rental?.status !== "quote") {
+        alert("Este pedido não está mais como orçamento.");
+        return false;
+      }
+
+      if (!rental.startDate || !rental.endDate || rental.endDate < rental.startDate || !rental.items?.length) {
+        alert("Confira as datas e os itens do orçamento em Editar antes de confirmar a reserva.");
+        return false;
+      }
+
+      const reservation = { ...rental, status: "reserved", updatedAt: new Date().toISOString() };
+      const shortages = checkRentalAvailability(reservation);
+      if (shortages.length) {
+        alert(`Estoque insuficiente no período:\n\n${shortages.join("\n")}\n\nO pedido continua como orçamento.`);
+        return false;
+      }
+
+      await PlanetaDB.put("rentals", reservation);
+      await loadAll();
+      state.availabilityStartDate = reservation.startDate;
+      state.availabilityEndDate = reservation.endDate;
+      refreshAll();
+      showToast(`Reserva do pedido ${reservation.orderNumber} confirmada.`);
+      return true;
+    } catch (error) {
+      console.error(error);
+      alert("Não foi possível atualizar a reserva. Confira o status do pedido antes de tentar novamente.");
+      return false;
+    }
   }
 
   async function markDelivered(rental) {
@@ -3211,7 +3265,7 @@
             <div class="metric"><span>Indisponivel</span><strong>${stats.unavailable}</strong></div>
             <div class="metric"><span>Devolvido</span><strong>${stats.returned}</strong></div>
           </div>
-          ${conflictText ? `<p class="muted-text"><strong>Uso no período:</strong><br>${conflictText}</p>` : `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`}
+          ${conflictText ? `<div class="muted-text"><strong>Uso no período:</strong><div class="availability-conflicts" tabindex="0">${conflictText}</div></div>` : `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`}
         </section>
 
         <section class="item-tab-panel hidden" data-item-tab-panel="rentals">
@@ -5461,7 +5515,6 @@
     }
 
     return conflicts
-      .slice(0, 4)
       .map(({ rental, qty }) => {
         const client = getClient(rental.clientId);
         return `${escapeHtml(qty)} ${escapeHtml(item?.name || "item")} - pedido ${escapeHtml(rental.orderNumber || "-")} - ${escapeHtml(client?.name || "cliente")} - ${formatDate(rental.startDate)} até ${formatDate(rental.endDate)}`;
