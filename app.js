@@ -539,6 +539,9 @@
   function renderDashboard() {
     syncAvailabilityControls();
     const { startDate, endDate } = getAvailabilityPeriod();
+    const availabilityDates = startDate === endDate
+      ? formatDate(startDate)
+      : `${formatDate(startDate)} a ${formatDate(endDate)}`;
     const activeRentals = state.rentals.filter(isActiveRental);
     const scheduleEntries = getScheduleEntries(3);
     const upcomingStarts = scheduleEntries.filter((entry) => entry.actionType === "start").length;
@@ -552,7 +555,7 @@
       ["Entregar/retirar 3 dias", upcomingStarts],
       ["Buscar/devolver 3 dias", upcomingEnds],
       ["Valor a receber", formatMoney(receivable)],
-      ["Itens disponíveis no período", availableUnits],
+      [`Itens disponíveis (${availabilityDates})`, availableUnits],
     ]
       .map(([label, value]) => `<article class="kpi-card"><span>${label}</span><strong>${value}</strong></article>`)
       .join("");
@@ -1400,6 +1403,10 @@
     }
 
     await loadAll();
+    if (isActiveRental(rental)) {
+      state.availabilityStartDate = rental.startDate;
+      state.availabilityEndDate = rental.endDate;
+    }
     startNewRental();
     refreshAll();
     showView("rentals");

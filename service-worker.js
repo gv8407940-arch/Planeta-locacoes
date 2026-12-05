@@ -1,4 +1,4 @@
-const CACHE_NAME = "planeta-locacoes-v39";
+const CACHE_NAME = "planeta-locacoes-v40";
 const APP_ASSETS = [
   "./",
   "./index.html",
@@ -6,7 +6,7 @@ const APP_ASSETS = [
   "./style.css?v=39",
   "./jspdf.umd.min.js?v=39",
   "./db.js?v=39",
-  "./app.js?v=39",
+  "./app.js?v=40",
   "./contrato_aluguel_planeta_locacoes_template.html?v=39",
   "./manifest.json",
   "./manifest.json?v=39",
