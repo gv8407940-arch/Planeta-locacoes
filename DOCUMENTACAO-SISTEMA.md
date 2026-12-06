@@ -18,6 +18,8 @@ O site publicado é [Planeta Locações](https://gv8407940-arch.github.io/Planet
 | `style.css` | Apresentação, responsividade e estilos de impressão. |
 | `app.js` | Estado em memória, eventos, regras de interface, cálculos, relatórios, contratos e integração com o banco. |
 | `db.js` | Abertura e operações do IndexedDB, exportação, importação e mesclagem. |
+| `disponibilidade.js` | Regra de disponibilidade por período (dia de maior uso), sem dependências; usada pelo app (`window.PlanetaDisponibilidade`) e pelos testes. |
+| `testes/disponibilidade.test.js` | Testes automatizados da regra de disponibilidade, com dados fictícios (`node --test`). |
 | `manifest.json` | Identidade, ícones, escopo e modo de abertura do PWA. |
 | `service-worker.js` | Instalação do cache e tratamento de requisições offline. |
 | `contrato_aluguel_planeta_locacoes_template.html` | Modelo visual HTML do contrato. |
@@ -50,11 +52,13 @@ Um produto contém, entre outros dados, `id`, `name`, `totalQty`, `unavailableQt
 
 - Os status ativos para disponibilidade são `reserved` e `delivered`. Orçamentos, devolvidos e cancelados não entram nessa lista.
 - O confronto de datas é inclusivo: `inicioExistente <= fimConsultado && fimExistente >= inicioConsultado`.
-- `getItemPeriodConflicts` seleciona locações ativas sobrepostas e soma as linhas correspondentes ao item. `getItemAvailabilityForPeriod` soma as quantidades dos conflitos para calcular ocupado e disponível.
-- **Atenção:** em uma consulta com vários dias, a implementação atual soma todos os pedidos que se sobrepõem ao intervalo, mesmo que ocorram em dias diferentes e não coexistam. Esse número não representa necessariamente o pico simultâneo de ocupação. Não altere essa regra apenas com base nesta documentação; defina o comportamento desejado e acrescente testes antes de mudá-la.
+- A regra fica em `disponibilidade.js`. `getPeriodConflicts` seleciona locações ativas que tocam o período e soma as linhas do item em cada uma. `getPeakUsage` calcula o **dia de maior uso** dentro do período: só pedidos ativos no mesmo dia disputam as mesmas unidades. Ocupado, reservado e entregue referem-se a esse dia (`peakDate`); em empate, vale o dia mais cedo. Disponível = total − indisponível − ocupado no pico.
+- As datas inicial e final de cada pedido contam como dias ocupados: um pedido que termina no dia 11 e outro que começa no dia 11 somam no dia 11. O sistema não registra horários de entrega e devolução.
+- Em `app.js`, `getItemAvailabilityForPeriod`, `getAvailableForPeriod` e `getItemPeriodConflicts` apenas delegam a `disponibilidade.js`, passando `state.rentals`. A validação ao salvar (`checkRentalAvailability`, `getCurrentRentalShortages`) usa `getItemShortageMessage`, que cita os pedidos do dia de maior uso.
+- Até a v42 o sistema somava todos os pedidos do período, mesmo em dias diferentes, e podia bloquear reservas válidas (ex.: 39 mesas, 30 no dia 10 e 30 no dia 12 resultavam em "disponível 0" para 10 a 12, quando havia 9 livres). Os testes em `testes/disponibilidade.test.js` cobrem esse caso e falham se a soma antiga voltar.
 - Para venda e proteção contra redução do total, `getMaximumCommittedQuantity` examina datas relevantes de locações ativas e `getSafeSaleAvailability` desconta o comprometimento máximo e as unidades indisponíveis.
 - Uma entrada soma ao total existente. Ao editar ou remover entrada, a rotina verifica o total mínimo necessário para compromissos. Venda reduz o total e pode gerar recebimento, pendência ou abatimento; cancelar busca restaurar estoque e efeito financeiro.
-- `renderAvailabilityConflictText` apresenta os pedidos retornados pelo cálculo de disponibilidade. A lista pode ser percorrida verticalmente e não deve ser confundida com uma alteração na regra de cálculo.
+- `renderAvailabilityConflictText` apresenta todos os pedidos que tocam o período, e `renderPeriodUsageBlock` acrescenta o dia de maior uso e um aviso quando a soma da lista é maior que esse uso (pedidos que não acontecem ao mesmo tempo). A lista pode ser percorrida verticalmente.
 - A disponibilidade de conjuntos é derivada dos componentes; confira `getKitAvailabilityForPeriod`, `addCurrentRentalKit` e `checkRentalAvailability` ao alterar essa área.
 
 ### Devoluções e manutenção
@@ -124,7 +128,7 @@ Teste ambos os caminhos com poucos e muitos itens, observações longas, dados a
 
 ## 10. PWA, cache e publicação
 
-Nesta análise, o cache declarado é `planeta-locacoes-v42`; `app.js` e `style.css` são carregados com `?v=42`, enquanto outros recursos conservam versões próprias. O manifest usa `./index.html?v=39` como início. Esses valores são independentes e podem mudar; confira os arquivos antes de publicar.
+Nesta versão, o cache declarado é `planeta-locacoes-v43`; `app.js` e `disponibilidade.js` são carregados com `?v=43`, `style.css` com `?v=42`, e outros recursos conservam versões próprias. O manifest usa `./index.html?v=39` como início. Esses valores são independentes e podem mudar; confira os arquivos antes de publicar.
 
 O service worker pré-armazena recursos em `APP_ASSETS`, usa rede primeiro para documentos com fallback em cache e cache primeiro para outros recursos da mesma origem. A instalação pode falhar se algum recurso obrigatório de `cache.addAll` não puder ser obtido. Uma resposta HTTP de erro não equivale necessariamente a uma falha de rede. O navegador pode remover dados de cache ou armazenamento; não prometa disponibilidade offline absoluta.
 
@@ -139,13 +143,15 @@ Verificações mínimas para alterações de JavaScript/PWA:
 ```powershell
 node --check app.js
 node --check db.js
+node --check disponibilidade.js
 node --check service-worker.js
 node --check servidor-local.js
+node --test testes/disponibilidade.test.js
 git diff --check
 git status -sb
 ```
 
-Valide `manifest.json` com um parser JSON. Esses comandos verificam sintaxe e diferenças, mas **não substituem testes funcionais**. Não foi identificada nesta análise uma suíte automatizada abrangente no conjunto de arquivos listado; mantenha essa afirmação sob revisão.
+Valide `manifest.json` com um parser JSON. Esses comandos verificam sintaxe, diferenças e a regra de disponibilidade, mas **não substituem testes funcionais**. Os testes automatizados cobrem apenas `disponibilidade.js`; o restante do sistema (financeiro, contratos, backup, telas) continua sem testes automatizados. Para testar outra regra, o caminho é o mesmo: movê-la para um arquivo sem dependências de tela, carregado pelo `index.html` e pelo teste em Node.
 
 ### Roteiro funcional com dados fictícios
 

@@ -720,7 +720,6 @@
     const stats = getItemStats(item);
     const { startDate, endDate } = getAvailabilityPeriod();
     const periodStats = getItemAvailabilityForPeriod(item, startDate, endDate);
-    const conflictText = renderAvailabilityConflictText(item, periodStats.conflicts);
     return `
       <article class="data-card clickable-item" role="button" tabindex="0" data-item-id="${item.id}">
         <div class="card-top">
@@ -744,7 +743,7 @@
           <div class="metric"><span>Devolvido</span><strong>${stats.returned}</strong></div>
           <div class="metric"><span>Indisponível</span><strong>${stats.unavailable}</strong></div>
         </div>
-        ${conflictText ? `<div class="muted-text"><strong>Uso no período:</strong><div class="availability-conflicts" tabindex="0">${conflictText}</div></div>` : `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`}
+        ${renderPeriodUsageBlock(item, periodStats, startDate, endDate)}
         <p class="muted-text">Valor padrão: <strong>${formatMoney(item.defaultPrice || 0)}</strong></p>
         <div class="card-actions">
           <button type="button" data-action="edit-item" data-id="${item.id}">Editar</button>
@@ -3168,7 +3167,6 @@
     const stats = getItemStats(item);
     const { startDate, endDate } = getAvailabilityPeriod();
     const periodStats = getItemAvailabilityForPeriod(item, startDate, endDate);
-    const conflictText = renderAvailabilityConflictText(item, periodStats.conflicts);
     const rentals = getItemRentalHistory(item.id);
     const rentalsHtml = rentals.length
       ? rentals
@@ -3265,7 +3263,7 @@
             <div class="metric"><span>Indisponivel</span><strong>${stats.unavailable}</strong></div>
             <div class="metric"><span>Devolvido</span><strong>${stats.returned}</strong></div>
           </div>
-          ${conflictText ? `<div class="muted-text"><strong>Uso no período:</strong><div class="availability-conflicts" tabindex="0">${conflictText}</div></div>` : `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`}
+          ${renderPeriodUsageBlock(item, periodStats, startDate, endDate)}
         </section>
 
         <section class="item-tab-panel hidden" data-item-tab-panel="rentals">
@@ -5484,29 +5482,35 @@
     return stats;
   }
 
+  // Ocupado, reservado e entregue referem-se ao dia de maior uso do período
+  // (peakDate); a regra está em disponibilidade.js.
   function getItemAvailabilityForPeriod(item, startDate, endDate, ignoreRentalId = null) {
     const safeStart = startDate || todayISO();
     const safeEnd = endDate || safeStart;
-    const conflicts = getItemPeriodConflicts(item, safeStart, safeEnd, ignoreRentalId);
-    const reserved = conflicts
-      .filter((conflict) => conflict.rental.status === "reserved")
-      .reduce((sum, conflict) => sum + conflict.qty, 0);
-    const delivered = conflicts
-      .filter((conflict) => conflict.rental.status === "delivered")
-      .reduce((sum, conflict) => sum + conflict.qty, 0);
-    const occupied = reserved + delivered;
-    const total = Number(item?.totalQty) || 0;
-    const unavailable = Number(item?.unavailableQty) || 0;
+    return PlanetaDisponibilidade.getItemAvailability({
+      item,
+      rentals: state.rentals,
+      startDate: safeStart,
+      endDate: safeEnd,
+      ignoreRentalId,
+    });
+  }
 
-    return {
-      total,
-      unavailable,
-      reserved,
-      delivered,
-      occupied,
-      available: Math.max(0, total - unavailable - occupied),
-      conflicts,
-    };
+  function renderPeriodUsageBlock(item, periodStats, startDate, endDate) {
+    const conflictText = renderAvailabilityConflictText(item, periodStats.conflicts);
+    if (!conflictText) {
+      return `<p class="muted-text">Nenhuma locação ocupando este item no período consultado.</p>`;
+    }
+
+    const notes = [];
+    if (periodStats.peakDate && startDate !== endDate) {
+      notes.push(`Maior uso em ${formatDate(periodStats.peakDate)}: ${periodStats.occupied} unidade(s). Reservado e entregue referem-se a esse dia.`);
+    }
+    if (periodStats.conflictsQtySum > periodStats.occupied) {
+      notes.push(`Os pedidos abaixo não acontecem todos no mesmo dia; por isso somam ${periodStats.conflictsQtySum}, mais que o maior uso.`);
+    }
+
+    return `<div class="muted-text"><strong>Uso no período:</strong>${notes.length ? `<p>${escapeHtml(notes.join(" "))}</p>` : ""}<div class="availability-conflicts" tabindex="0">${conflictText}</div></div>`;
   }
 
   function renderAvailabilityConflictText(item, conflicts) {
@@ -5575,47 +5579,50 @@
   }
 
   function getAvailableForPeriod(item, startDate, endDate, ignoreRentalId = null) {
-    const used = getItemPeriodConflicts(item, startDate, endDate, ignoreRentalId)
-      .reduce((sum, conflict) => sum + conflict.qty, 0);
-
-    return Math.max(0, (Number(item.totalQty) || 0) - (Number(item.unavailableQty) || 0) - used);
+    return PlanetaDisponibilidade.getItemAvailability({
+      item,
+      rentals: state.rentals,
+      startDate,
+      endDate,
+      ignoreRentalId,
+    }).available;
   }
 
   function getItemPeriodConflicts(item, startDate, endDate, ignoreRentalId = null) {
-    if (!item || !startDate || !endDate || endDate < startDate) {
-      return [];
-    }
-
-    return state.rentals
-      .filter((rental) => {
-        if (ignoreRentalId && Number(rental.id) === Number(ignoreRentalId)) {
-          return false;
-        }
-
-        return ACTIVE_STATUSES.includes(rental.status) && datesOverlap(startDate, endDate, rental.startDate, rental.endDate);
-      })
-      .map((rental) => {
-        const qty = (Array.isArray(rental.items) ? rental.items : [])
-          .filter((line) => Number(line.itemId) === Number(item.id))
-          .reduce((lineSum, line) => lineSum + (Number(line.qty) || 0), 0);
-        return { rental, qty };
-      })
-      .filter((conflict) => conflict.qty > 0);
+    return item ? PlanetaDisponibilidade.getPeriodConflicts(state.rentals, item.id, startDate, endDate, ignoreRentalId) : [];
   }
 
-  function formatPeriodConflictSummary(item, startDate, endDate, ignoreRentalId = null) {
-    const conflicts = getItemPeriodConflicts(item, startDate, endDate, ignoreRentalId);
-    if (!conflicts.length) {
+  // Retorna "" quando há estoque; senão, a mensagem de falta citando os
+  // pedidos do dia de maior uso (os que realmente disputam as unidades).
+  function getItemShortageMessage(item, qty, startDate, endDate, ignoreRentalId = null) {
+    const availability = PlanetaDisponibilidade.getItemAvailability({
+      item,
+      rentals: state.rentals,
+      startDate,
+      endDate,
+      ignoreRentalId,
+    });
+    if (qty <= availability.available) {
       return "";
     }
 
-    return conflicts
+    const peakConflicts = availability.peakDate
+      ? PlanetaDisponibilidade.getConflictsOnDate(availability.conflicts, availability.peakDate)
+      : [];
+    const conflictsText = peakConflicts
       .slice(0, 3)
-      .map(({ rental, qty }) => {
+      .map(({ rental, qty: usedQty }) => {
         const client = getClient(rental.clientId);
-        return `${qty} ${item.name} em ${statusLabel(rental.status).toLowerCase()} entre ${formatDate(rental.startDate)} e ${formatDate(rental.endDate)}${client ? ` (${client.name})` : ""}`;
+        return `${usedQty} ${item.name} em ${statusLabel(rental.status).toLowerCase()} entre ${formatDate(rental.startDate)} e ${formatDate(rental.endDate)}${client ? ` (${client.name})` : ""}`;
       })
       .join("; ");
+    const peakText = !conflictsText
+      ? ""
+      : startDate === endDate
+        ? ` Já existem ${conflictsText}.`
+        : ` No dia de maior uso (${formatDate(availability.peakDate)}) já existem ${conflictsText}.`;
+
+    return `${item.name}: pedido ${qty}, disponível ${availability.available} de ${availability.total} no período.${peakText}`;
   }
 
   function checkRentalAvailability(rental, ignoreRentalId = null) {
@@ -5636,12 +5643,9 @@
         return;
       }
 
-      const available = getAvailableForPeriod(item, rental.startDate, rental.endDate, ignoreRentalId);
-      if (qty > available) {
-        const conflicts = formatPeriodConflictSummary(item, rental.startDate, rental.endDate, ignoreRentalId);
-        shortages.push(
-          `${item.name}: pedido ${qty}, disponível ${available} de ${Number(item.totalQty) || 0} no período.${conflicts ? ` Já existem ${conflicts}.` : ""}`
-        );
+      const message = getItemShortageMessage(item, qty, rental.startDate, rental.endDate, ignoreRentalId);
+      if (message) {
+        shortages.push(message);
       }
     });
 
@@ -5667,12 +5671,9 @@
         return;
       }
 
-      const available = getAvailableForPeriod(item, startDate, endDate, state.editingRentalId);
-      if (qty > available) {
-        const conflicts = formatPeriodConflictSummary(item, startDate, endDate, state.editingRentalId);
-        shortages.push(
-          `${item.name}: pedido ${qty}, disponível ${available} de ${Number(item.totalQty) || 0} no período.${conflicts ? ` Já existem ${conflicts}.` : ""}`
-        );
+      const message = getItemShortageMessage(item, qty, startDate, endDate, state.editingRentalId);
+      if (message) {
+        shortages.push(message);
       }
     });
 

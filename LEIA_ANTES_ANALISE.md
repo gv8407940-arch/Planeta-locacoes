@@ -8,6 +8,7 @@ Este pacote contem os arquivos principais do sistema Planeta Locacoes para revis
 - `style.css`: visual e responsividade.
 - `app.js`: regras da interface, locacoes, estoque, relatorios, contratos e PWA.
 - `db.js`: banco local no navegador, usando IndexedDB.
+- `disponibilidade.js`: regra de disponibilidade de estoque por periodo (dia de maior uso), testada em `testes/disponibilidade.test.js`.
 - `manifest.json`: configuracao PWA.
 - `service-worker.js`: cache offline/PWA.
 - `contrato_aluguel_planeta_locacoes_template.html`: modelo visual do contrato.
