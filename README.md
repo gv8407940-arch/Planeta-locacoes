@@ -53,6 +53,10 @@ O GitHub Pages disponibiliza os arquivos do sistema; ele não funciona como banc
 - Git e GitHub para versionamento
 - GitHub Pages para publicação
 
+## Documentação completa
+
+Consulte a [documentação do sistema](DOCUMENTACAO-SISTEMA.md) para conhecer as telas, regras, estrutura de dados, testes, riscos e orientações para continuidade do desenvolvimento por outras pessoas ou IAs.
+
 ## Executar no computador
 
 O endereço público acima é a forma mais simples de abrir o sistema. Para desenvolvimento local, o projeto também inclui `servidor-local.js` e arquivos para iniciar o site no Windows. Um servidor local é útil para testar recursos de PWA; ele não é necessário para usar a versão publicada no celular.
