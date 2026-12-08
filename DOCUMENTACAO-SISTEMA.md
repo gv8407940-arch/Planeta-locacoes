@@ -34,17 +34,17 @@ O site publicado é [Planeta Locações](https://gv8407940-arch.github.io/Planet
 
 ## 3. Guia das telas
 
-1. **Início:** resumo, acesso à nova locação, agenda e lembretes para os próximos três dias, incluindo hoje. Os eventos são construídos a partir das datas e do estado das locações.
+1. **Início:** resumo, acesso à nova locação, agenda e lembretes para os próximos três dias, incluindo hoje. Os eventos são construídos a partir das datas e do estado das locações. Acima dos números aparecem avisos (`renderNotices`): locação não salva (rascunho) e lembrete de backup quando não há backup guardado ou o último tem 7 dias ou mais (`BACKUP_REMINDER_DAYS`).
 2. **Estoque:** cadastro e edição de produtos; consulta de disponibilidade por data ou período; apresentação simples ou detalhada; entradas e vendas. Nos detalhes há informações e históricos relacionados ao item.
 3. **Conjuntos:** cadastra componentes e quantidades de cada kit. Na locação, um kit gera linhas dos produtos individuais; ele não é um produto físico extra.
 4. **Clientes:** cadastro, pesquisa e edição. Documento é opcional; CPF/CNPJ informado deve passar pela validação matemática. Evite compartilhar dados reais em exemplos.
-5. **Nova locação:** cliente, datas, produtos avulsos ou conjuntos, valores, desconto, frete, sinal, pagamento e observações. Permite salvar orçamento, reservar e gerar contrato.
-6. **Locações:** lista e detalhes de pedidos, com ações de edição, contrato, entrega, devolução, cancelamento e pagamentos conforme o estado do registro.
+5. **Nova locação:** cliente, datas de saída e de volta, produtos avulsos ou conjuntos, valores, desconto, frete, sinal, forma de pagamento e observações. Ação principal "Confirmar reserva"; "Salvar orçamento" e "Gerar contrato" são secundárias. "Salvar com outro status" (recolhido) serve para registrar pedidos antigos já entregues, devolvidos ou cancelados. Ao editar um pedido que não é orçamento, aparece só "Salvar alterações", que mantém o status atual.
+6. **Locações:** lista e detalhes de pedidos. O detalhe mostra primeiro uma ação principal conforme o status (orçamento → confirmar reserva; reservado → marcar como entregue; entregue → registrar devolução; devolvido com saldo → registrar recebimento), depois itens, datas e local, observações, cliente, valores e histórico. As demais ações ficam em "Outras ações" e "Excluir pedido" fica separado no fim.
 7. **A Receber:** lista pendências de locações elegíveis e dá acesso a detalhes e ações de recebimento. Não confundir com uma lista universal de todas as vendas a prazo.
 8. **Gastos:** lançamentos de despesas, investimentos e parcelas, com histórico de pagamentos e abatimentos quando aplicável.
 9. **Revisar pagamentos:** oferece revisão e migração de registros históricos. Datas sugeridas não são prova da data efetiva do pagamento.
 10. **Relatório Financeiro:** filtros por mês ou períodos predefinidos, indicadores, movimentos e gráficos. Os valores dependem dos dados e filtros selecionados.
-11. **Backup:** exporta e importa dados. A importação pode mesclar ou substituir informações; leia os avisos antes de confirmar.
+11. **Backup:** exporta e importa dados. A importação pode mesclar ou substituir informações; leia os avisos antes de confirmar. O backup só é registrado como feito depois que a pessoa toca "Já guardei o arquivo".
 
 ## 4. Estoque e disponibilidade
 
@@ -71,7 +71,10 @@ Os status internos são `quote` (orçamento), `reserved` (reservado), `delivered
 
 `buildRentalFromForm` constrói os dados; `saveRental` valida disponibilidade, cria ou atualiza cliente e grava a locação. O nome, datas coerentes e ao menos uma linha de item são necessários. Um orçamento pode ser salvo apesar de falta de estoque após confirmação; uma reserva ou entrega com falta é bloqueada. Produtos de kits são gravados em linhas individuais com informações opcionais de origem.
 
-O documento opcional é normalizado e validado por `formatDocument`, `isValidCpf`, `isValidCnpj` e `isValidDocument`; a localização e prevenção de duplicidade passam por `findClientByDocumentDigits` e `ensureRentalClient`. Clientes antigos podem conter estruturas anteriores: ao alterar, teste dados sem documento, CPF e CNPJ.
+- Não existe mais seletor de status do pagamento no formulário: em pedido novo, `paymentStatus` vem do "Sinal já recebido" (0 → `unpaid`, parcial → `partial`, igual ao total → `paid`); em pedido existente vem de `getRentalSettlement`. Enter no formulário não salva; só os botões salvam (`syncRentalFormMode` decide quais aparecem).
+- Rascunho: enquanto uma locação nova não é salva, o formulário é guardado em `localStorage` (`RENTAL_DRAFT_KEY`) a cada alteração e quando o app vai para segundo plano. Ele é apagado ao salvar o pedido, ao descartar o aviso ou em "Limpar formulário". Edições de pedidos existentes não geram rascunho.
+
+O documento opcional é normalizado e validado por `formatDocument`, `isValidCpf`, `isValidCnpj` e `isValidDocument`; a localização e prevenção de duplicidade passam por `findClientByDocumentDigits` e `ensureRentalClient`. No formulário, o nome tem sugestões dos clientes cadastrados; nome igual a um único cadastro ou telefone igual (últimos 9 dígitos) mostra "Usar este cadastro", e o vínculo só acontece com esse toque (`updateRentalClientMatch`). Clientes antigos podem conter estruturas anteriores: ao alterar, teste dados sem documento, CPF e CNPJ.
 
 `calculateTotals` calcula subtotal, desconto, frete, total, sinal e restante; diárias opcionais têm funções próprias. Consulte também `getRentalSettlement`: o saldo financeiro deve considerar pagamentos registrados e a compatibilidade com sinais legados, sem duplicar recebimentos.
 
@@ -112,6 +115,8 @@ Não diminua a versão do banco, não elimine stores e não renomeie campos sem 
 
 `exportData` reúne stores em JSON; `importData` e `mergeData` implementam importação e mesclagem, incluindo remapeamento e chaves de comparação. Confira o código e a confirmação da interface antes de substituir ou mesclar dados: mesclagem não é garantia de identificar todos os duplicados ou resolver conflitos.
 
+Na interface, `exportBackup` baixa o arquivo (`downloadBackupFile`) e pergunta se ele foi guardado; só então grava `lastBackupAt` e `lastBackupFile` (nome e tamanho) em `meta`. Na importação com SUBSTITUIR, o app compara as contagens atuais com as do arquivo e baixa uma cópia de segurança (`...-antes-de-substituir.json`) antes de apagar. As confirmações digitadas (MESCLAR, SUBSTITUIR, ESTOQUE, APAGAR) aceitam letras maiúsculas ou minúsculas.
+
 1. Exporte o backup no aparelho que contém os dados desejados.
 2. Guarde uma cópia privada fora do repositório e, preferencialmente, outra cópia em local seguro separado.
 3. Antes de uma migração ou importação, exporte também os dados atuais do destino.
@@ -128,7 +133,7 @@ Teste ambos os caminhos com poucos e muitos itens, observações longas, dados a
 
 ## 10. PWA, cache e publicação
 
-Nesta versão, o cache declarado é `planeta-locacoes-v43`; `app.js` e `disponibilidade.js` são carregados com `?v=43`, `style.css` com `?v=42`, e outros recursos conservam versões próprias. O manifest usa `./index.html?v=39` como início. Esses valores são independentes e podem mudar; confira os arquivos antes de publicar.
+Nesta versão, o cache declarado é `planeta-locacoes-v44`; `app.js` e `style.css` são carregados com `?v=44`, `disponibilidade.js` com `?v=43`, e outros recursos conservam versões próprias. O `index.html` usa `viewport-fit=cover`; a barra superior é fixa e respeita a área segura do iPhone (`env(safe-area-inset-*)`). O manifest usa `./index.html?v=39` como início. Esses valores são independentes e podem mudar; confira os arquivos antes de publicar.
 
 O service worker pré-armazena recursos em `APP_ASSETS`, usa rede primeiro para documentos com fallback em cache e cache primeiro para outros recursos da mesma origem. A instalação pode falhar se algum recurso obrigatório de `cache.addAll` não puder ser obtido. Uma resposta HTTP de erro não equivale necessariamente a uma falha de rede. O navegador pode remover dados de cache ou armazenamento; não prometa disponibilidade offline absoluta.
 

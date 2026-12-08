@@ -35,7 +35,7 @@
     "supplier-offset": "Abatimento ao fornecedor",
   };
   const FINANCE_PERIOD_PRESETS = {
-    "30d": { label: "último mês", days: 30 },
+    "30d": { label: "últimos 30 dias", days: 30 },
     "3m": { label: "últimos 3 meses", months: 3 },
     "6m": { label: "últimos 6 meses", months: 6 },
     "12m": { label: "últimos 12 meses", months: 12 },
@@ -54,6 +54,10 @@
     "forro amarelo",
     "forro verde",
   ];
+  const CLOSE_ICON = '<svg class="close-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>';
+  // Rascunho da nova locação: o iPhone pode fechar o app em segundo plano.
+  const RENTAL_DRAFT_KEY = "planeta-locacoes:rental-draft-v1";
+  const BACKUP_REMINDER_DAYS = 7;
 
   const state = {
     items: [],
@@ -76,6 +80,7 @@
     financePeriodMode: "month",
     financeMonth: "",
     financePreset: "30d",
+    modalCloseHandler: null,
   };
 
   const moneyFormatter = new Intl.NumberFormat("pt-BR", {
@@ -118,9 +123,16 @@
     $("#menuClose").addEventListener("click", closeAppMenu);
     $("#menuOverlay").addEventListener("click", closeAppMenu);
     document.addEventListener("keydown", (event) => {
-      if (event.key === "Escape") {
-        closeAppMenu();
+      if (event.key !== "Escape") {
+        return;
       }
+
+      if ($("#modalRoot").childElementCount) {
+        closeModal();
+        return;
+      }
+
+      closeAppMenu();
     });
 
     $$("[data-shortcut-view]").forEach((button) => {
@@ -182,13 +194,31 @@
     $("#paymentReviewList").addEventListener("click", handlePaymentReviewClick);
 
     $("#rentalForm").addEventListener("submit", (event) => {
+      // Enter ou "Ir" no teclado do iPhone não salvam o pedido sem querer:
+      // salvar acontece só pelos botões, que dizem com qual status.
       event.preventDefault();
-      saveRental();
     });
     $("#saveQuoteBtn").addEventListener("click", () => saveRental("quote"));
     $("#saveReservationBtn").addEventListener("click", () => saveRental("reserved"));
+    $("#saveRentalChangesBtn").addEventListener("click", () => saveRental(getEditingRentalStatus()));
+    $("#saveWithStatusBtn").addEventListener("click", () => saveRental($("#rentalStatus").value));
     $("#generateContractBtn").addEventListener("click", previewContractFromForm);
-    $("#resetRentalBtn").addEventListener("click", startNewRental);
+    $("#resetRentalBtn").addEventListener("click", handleResetRentalClick);
+    $("#rentalForm").addEventListener("input", scheduleRentalDraftSave);
+    $("#rentalForm").addEventListener("change", scheduleRentalDraftSave);
+    $("#rentalForm").addEventListener("click", scheduleRentalDraftSave);
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        saveRentalDraftNow();
+      }
+    });
+    window.addEventListener("pagehide", saveRentalDraftNow);
+    $("#rentalNotices").addEventListener("click", handleNoticeClick);
+    $("#homeNotices").addEventListener("click", handleNoticeClick);
+    $("#rentalClientName").addEventListener("input", handleRentalClientNameInput);
+    $("#rentalClientName").addEventListener("change", () => updateRentalClientMatch("name"));
+    $("#rentalClientPhone").addEventListener("change", () => updateRentalClientMatch("phone"));
+    $("#clientMatchInfo").addEventListener("click", handleClientMatchClick);
     $("#addRentalItemBtn").addEventListener("click", addCurrentRentalItem);
     $("#addRentalKitBtn").addEventListener("click", addCurrentRentalKit);
     $("#rentalItemsEditor").addEventListener("input", handleRentalLineInput);
@@ -207,10 +237,13 @@
       const input = $("#rentalClientCpf");
       input.value = formatDocument(onlyDigits(input.value).slice(0, 14));
       // Durante a edição, o cliente já vinculado deve continuar sendo atualizado.
-      if (!$("#rentalId").value) {
+      // Um cadastro escolhido que ainda não tem documento também continua
+      // vinculado: o CPF digitado passa a fazer parte dele ao salvar.
+      const linked = getClient($("#rentalClientId").value);
+      if (!$("#rentalId").value && (!linked || onlyDigits(linked.document))) {
         $("#rentalClientId").value = "";
+        $("#clientMatchInfo").textContent = "";
       }
-      $("#clientMatchInfo").textContent = "";
     });
 
     $("#exportBackupBtn").addEventListener("click", exportBackup);
@@ -222,7 +255,9 @@
     $("#newSupplierOffsetBtn").addEventListener("click", () => openSupplierOffsetModal());
 
     $("#modalRoot").addEventListener("click", (event) => {
-      if (event.target.dataset.closeModal === "true") {
+      // Fecha ao tocar no fundo escuro ou num botão de fechar (inclusive no ícone dele).
+      const closeButton = event.target.closest("button[data-close-modal='true']");
+      if (closeButton || event.target.dataset?.closeModal === "true") {
         closeModal();
       }
     });
@@ -358,6 +393,8 @@
     renderFinanceFilters();
     renderFinance();
     renderBackup();
+    renderClientOptions();
+    renderNotices();
   }
 
   function showView(viewName) {
@@ -654,7 +691,7 @@
         <div>
           <strong>${escapeHtml(entry.actionLabel)} - pedido ${escapeHtml(entry.rental.orderNumber)}</strong>
           <span>${escapeHtml(entry.client?.name || "Cliente não encontrado")} · ${escapeHtml(entry.itemText)}</span>
-          <span>Entrega/retirada: ${formatDate(entry.rental.startDate)} · Devolução/busca: ${formatDate(entry.rental.endDate)}</span>
+          <span>Saída: ${formatDate(entry.rental.startDate)} · Volta: ${formatDate(entry.rental.endDate)}</span>
           <span>Status: ${statusLabel(entry.rental.status)} · Pagamento: ${PAYMENT_STATUS[entry.rental.paymentStatus] || entry.rental.paymentStatus || "-"}</span>
         </div>
         <span>${formatMoney(getRentalTotals(entry.rental).total)}</span>
@@ -732,17 +769,15 @@
             ${item.color ? `<span class="badge red">${escapeHtml(item.color)}</span>` : ""}
           </div>
         </div>
-        <div class="metric-grid">
-          <div class="metric"><span>Total</span><strong>${stats.total}</strong></div>
-          <div class="metric"><span>Disponível no período</span><strong>${periodStats.available}</strong></div>
-          <div class="metric"><span>Ocupado no período</span><strong>${periodStats.occupied}</strong></div>
-          <div class="metric"><span>Reservado no período</span><strong>${periodStats.reserved}</strong></div>
-          <div class="metric"><span>Entregue/alugado</span><strong>${periodStats.delivered}</strong></div>
-          <div class="metric"><span>Reservado futuro</span><strong>${stats.futureReserved}</strong></div>
-          <div class="metric"><span>Próxima reserva</span><strong>${stats.nextReservationDate ? formatDate(stats.nextReservationDate) : "-"}</strong></div>
-          <div class="metric"><span>Devolvido</span><strong>${stats.returned}</strong></div>
-          <div class="metric"><span>Indisponível</span><strong>${stats.unavailable}</strong></div>
-        </div>
+        <p class="item-availability${periodStats.available > 0 ? "" : " is-empty"}">
+          <strong>${periodStats.available}</strong>
+          <span>livre${periodStats.available === 1 ? "" : "s"} de ${stats.total} no período</span>
+        </p>
+        <p class="muted-text item-facts">${[
+          `${periodStats.occupied} ocupado${periodStats.occupied === 1 ? "" : "s"}${startDate === endDate ? "" : " no dia de maior uso"}`,
+          stats.unavailable ? `${stats.unavailable} indisponíve${stats.unavailable === 1 ? "l" : "is"}` : "",
+          `próxima reserva: ${stats.nextReservationDate ? formatDate(stats.nextReservationDate) : "nenhuma"}`,
+        ].filter(Boolean).join(" · ")}</p>
         ${renderPeriodUsageBlock(item, periodStats, startDate, endDate)}
         <p class="muted-text">Valor padrão: <strong>${formatMoney(item.defaultPrice || 0)}</strong></p>
         <div class="card-actions">
@@ -767,7 +802,9 @@
           .map((component) => {
             const item = getItem(component.itemId);
             const itemAvailability = item ? getItemAvailabilityForPeriod(item, startDate, endDate) : null;
-            const availableText = itemAvailability ? ` - ${itemAvailability.available} disponivel` : "";
+            const availableText = itemAvailability
+              ? ` - ${itemAvailability.available} disponíve${itemAvailability.available === 1 ? "l" : "is"}`
+              : "";
             return `${escapeHtml(component.qty)}x ${escapeHtml(item?.name || component.name || "Item removido")}${availableText}`;
           })
           .join("<br>")
@@ -866,12 +903,355 @@
     $("#rentalFreight").value = "0";
     $("#rentalDeposit").value = "0";
     $("#rentalPaymentMethod").value = "Pix";
-    $("#rentalPaymentStatus").value = "unpaid";
     $("#rentalStatus").value = "quote";
     $("#rentalDailyPricingToggle").checked = false;
     renderDailyPricingEditor();
     renderRentalItemsEditor();
     renderRentalTotals();
+    syncRentalFormMode();
+  }
+
+  function getEditingRentalStatus() {
+    const rental = state.editingRentalId ? getRental(state.editingRentalId) : null;
+    return rental?.status || $("#rentalStatus").value || "quote";
+  }
+
+  // Um caminho principal por situação: pedido novo ou orçamento confirma a
+  // reserva; pedido já reservado/entregue só salva as alterações no mesmo status.
+  function syncRentalFormMode() {
+    const editingRental = state.editingRentalId ? getRental(state.editingRentalId) : null;
+    const keepsStatus = Boolean(editingRental && editingRental.status !== "quote");
+    $("#saveReservationBtn").hidden = keepsStatus;
+    $("#saveQuoteBtn").hidden = keepsStatus;
+    $("#saveRentalChangesBtn").hidden = !keepsStatus;
+    $("#rentalStatusOptions").open = false;
+
+    const note = $("#rentalEditStatus");
+    note.hidden = !editingRental;
+    note.textContent = editingRental
+      ? `Status atual: ${statusLabel(editingRental.status)} · Pagamento: ${PAYMENT_STATUS[getRentalSettlement(editingRental).status] || PAYMENT_STATUS.unpaid}. Para mudar o status, use as ações do pedido em Locações.`
+      : "";
+  }
+
+  function isRentalFormFilled() {
+    return Boolean(
+      $("#rentalClientName").value.trim()
+      || $("#rentalClientPhone").value.trim()
+      || $("#rentalEventLocation").value.trim()
+      || $("#rentalNotes").value.trim()
+      || state.currentRentalItems.length
+    );
+  }
+
+  function handleResetRentalClick() {
+    const isEditing = Boolean($("#rentalId").value);
+    if (isRentalFormFilled()) {
+      const message = isEditing
+        ? "Sair da edição? As alterações que não foram salvas serão perdidas."
+        : "Limpar o formulário? Os dados que não foram salvos serão perdidos.";
+      if (!confirm(message)) {
+        return;
+      }
+    }
+
+    if (!isEditing) {
+      clearRentalDraft();
+    }
+    startNewRental();
+    renderNotices();
+  }
+
+  // ---- Rascunho automático da nova locação (somente pedidos ainda não salvos) ----
+
+  function readRentalDraft() {
+    try {
+      const raw = localStorage.getItem(RENTAL_DRAFT_KEY);
+      const draft = raw ? JSON.parse(raw) : null;
+      return draft && typeof draft === "object" && draft.fields ? draft : null;
+    } catch (error) {
+      return null;
+    }
+  }
+
+  function clearRentalDraft() {
+    clearTimeout(scheduleRentalDraftSave.timeout);
+    try {
+      localStorage.removeItem(RENTAL_DRAFT_KEY);
+    } catch (error) {
+      // Sem acesso ao armazenamento: não há rascunho para apagar.
+    }
+  }
+
+  function scheduleRentalDraftSave() {
+    if ($("#rentalId").value) {
+      return;
+    }
+    clearTimeout(scheduleRentalDraftSave.timeout);
+    scheduleRentalDraftSave.timeout = setTimeout(saveRentalDraftNow, 500);
+  }
+
+  function saveRentalDraftNow() {
+    clearTimeout(scheduleRentalDraftSave.timeout);
+    if ($("#rentalId").value) {
+      return;
+    }
+
+    if (!isRentalFormFilled()) {
+      clearRentalDraft();
+      return;
+    }
+
+    syncDailyPricingRows();
+    const draft = {
+      savedAt: new Date().toISOString(),
+      fields: {
+        clientId: $("#rentalClientId").value,
+        clientName: $("#rentalClientName").value,
+        clientCpf: $("#rentalClientCpf").value,
+        clientPhone: $("#rentalClientPhone").value,
+        clientAddress: $("#rentalClientAddress").value,
+        orderDate: $("#rentalOrderDate").value,
+        startDate: $("#rentalStartDate").value,
+        endDate: $("#rentalEndDate").value,
+        eventLocation: $("#rentalEventLocation").value,
+        discount: $("#rentalDiscount").value,
+        freight: $("#rentalFreight").value,
+        deposit: $("#rentalDeposit").value,
+        paymentMethod: $("#rentalPaymentMethod").value,
+        notes: $("#rentalNotes").value,
+      },
+      items: state.currentRentalItems.map((line) => ({ ...line })),
+      dailyPricingEnabled: Boolean(state.dailyPricingEnabled),
+      dailyPricingRows: state.dailyPricingRows,
+    };
+
+    try {
+      localStorage.setItem(RENTAL_DRAFT_KEY, JSON.stringify(draft));
+    } catch (error) {
+      console.warn("Não foi possível guardar o rascunho da locação.", error);
+    }
+  }
+
+  function restoreRentalDraft() {
+    const draft = readRentalDraft();
+    if (!draft) {
+      renderNotices();
+      return;
+    }
+
+    startNewRental();
+    const fields = draft.fields;
+    const setValue = (selector, value) => {
+      if (value !== undefined && value !== null) {
+        $(selector).value = value;
+      }
+    };
+    setValue("#rentalClientName", fields.clientName);
+    setValue("#rentalClientCpf", fields.clientCpf);
+    setValue("#rentalClientPhone", fields.clientPhone);
+    setValue("#rentalClientAddress", fields.clientAddress);
+    setValue("#rentalOrderDate", fields.orderDate);
+    setValue("#rentalStartDate", fields.startDate);
+    setValue("#rentalEndDate", fields.endDate);
+    setValue("#rentalEventLocation", fields.eventLocation);
+    setValue("#rentalDiscount", fields.discount);
+    setValue("#rentalFreight", fields.freight);
+    setValue("#rentalDeposit", fields.deposit);
+    setValue("#rentalPaymentMethod", fields.paymentMethod);
+    setValue("#rentalNotes", fields.notes);
+    const linkedClient = fields.clientId ? getClient(fields.clientId) : null;
+    $("#rentalClientId").value = linkedClient ? linkedClient.id : "";
+    $("#clientMatchInfo").textContent = linkedClient ? `Cadastro vinculado: ${linkedClient.name}` : "";
+
+    state.currentRentalItems = (Array.isArray(draft.items) ? draft.items : []).filter((line) => getItem(line.itemId));
+    state.dailyPricingEnabled = Boolean(draft.dailyPricingEnabled);
+    state.dailyPricingRows = Array.isArray(draft.dailyPricingRows) ? draft.dailyPricingRows : [];
+    $("#rentalDailyPricingToggle").checked = state.dailyPricingEnabled;
+    syncDailyPricingRows();
+    renderRentalItemsEditor();
+    renderDailyPricingEditor();
+    renderRentalTotals();
+    renderNotices();
+    showView("new-rental");
+    showToast("Rascunho recuperado.");
+  }
+
+  function describeRentalDraft(draft) {
+    const name = String(draft.fields?.clientName || "").trim() || "cliente sem nome";
+    const itemsCount = Array.isArray(draft.items) ? draft.items.length : 0;
+    const itemsText = itemsCount ? ` · ${itemsCount} ${itemsCount === 1 ? "item" : "itens"}` : "";
+    return `${name}${itemsText} · guardado em ${formatDateTime(draft.savedAt)}`;
+  }
+
+  // ---- Avisos: rascunho não salvo e lembrete de backup ----
+
+  function renderNoticeCard({ tone = "info", title, text, actions = [] }) {
+    return `
+      <div class="notice${tone === "warning" ? " notice-warning" : ""}" role="status">
+        <div class="notice-text">
+          <strong>${escapeHtml(title)}</strong>
+          ${text ? `<span>${escapeHtml(text)}</span>` : ""}
+        </div>
+        <div class="notice-actions">
+          ${actions.map((action) => `<button class="${action.primary ? "primary-action" : "ghost-action"}" type="button" data-notice-action="${escapeAttr(action.id)}">${escapeHtml(action.label)}</button>`).join("")}
+        </div>
+      </div>
+    `;
+  }
+
+  async function renderNotices() {
+    const draft = readRentalDraft();
+    const isFormShowingDraft = !$("#rentalId").value && isRentalFormFilled();
+    const draftNotice = draft && !isFormShowingDraft
+      ? renderNoticeCard({
+          title: "Locação não salva",
+          text: describeRentalDraft(draft),
+          actions: [
+            { id: "restore-draft", label: "Continuar", primary: true },
+            { id: "discard-draft", label: "Descartar" },
+          ],
+        })
+      : "";
+
+    let backupNotice = "";
+    try {
+      const lastBackup = await PlanetaDB.getMeta("lastBackupAt", null);
+      const hasData = state.rentals.length || state.items.length || state.clients.length;
+      const daysSince = lastBackup ? Math.floor((Date.now() - new Date(lastBackup).getTime()) / 86400000) : null;
+      if (hasData && (daysSince === null || daysSince >= BACKUP_REMINDER_DAYS)) {
+        backupNotice = renderNoticeCard({
+          tone: "warning",
+          title: daysSince === null ? "Nenhum backup feito neste aparelho" : `Último backup há ${daysSince} dias`,
+          text: "Os dados ficam só neste aparelho. Se ele for perdido ou o Safari for limpo, tudo se perde sem um backup.",
+          actions: [{ id: "export-backup", label: "Fazer backup agora", primary: true }],
+        });
+      }
+    } catch (error) {
+      backupNotice = "";
+    }
+
+    $("#homeNotices").innerHTML = `${draftNotice}${backupNotice}`;
+    $("#rentalNotices").innerHTML = draftNotice;
+  }
+
+  async function handleNoticeClick(event) {
+    const button = event.target.closest("button[data-notice-action]");
+    if (!button) {
+      return;
+    }
+
+    const action = button.dataset.noticeAction;
+    if (action === "restore-draft") {
+      if ($("#rentalId").value && !confirm("Sair da edição do pedido e continuar a locação não salva? As alterações não salvas da edição serão perdidas.")) {
+        return;
+      }
+      restoreRentalDraft();
+    } else if (action === "discard-draft") {
+      if (confirm("Descartar a locação não salva? Esta ação não pode ser desfeita.")) {
+        clearRentalDraft();
+        renderNotices();
+      }
+    } else if (action === "export-backup") {
+      await exportBackup();
+    }
+  }
+
+  // ---- Cliente existente: evita cadastro duplicado a cada locação ----
+
+  function renderClientOptions() {
+    const list = $("#rentalClientOptions");
+    if (!list) {
+      return;
+    }
+    list.innerHTML = state.clients
+      .filter((client) => client.name)
+      .map((client) => `<option value="${escapeAttr(client.name)}">${escapeHtml(client.phone || client.document || "")}</option>`)
+      .join("");
+  }
+
+  function findClientsByName(name) {
+    const target = normalize(name).trim();
+    return target ? state.clients.filter((client) => normalize(client.name).trim() === target) : [];
+  }
+
+  function findClientByPhone(phone) {
+    const digits = onlyDigits(phone);
+    if (digits.length < 8) {
+      return null;
+    }
+    // Compara os últimos 9 dígitos para ignorar DDD/+55 digitados de formas diferentes.
+    const tail = digits.slice(-9);
+    const matches = state.clients.filter((client) => {
+      const clientDigits = onlyDigits(client.phone);
+      return clientDigits.length >= 8 && clientDigits.slice(-9) === tail;
+    });
+    return matches.length === 1 ? matches[0] : null;
+  }
+
+  function handleRentalClientNameInput() {
+    if ($("#rentalId").value) {
+      return;
+    }
+    const linked = getClient($("#rentalClientId").value);
+    if (linked && normalize(linked.name).trim() !== normalize($("#rentalClientName").value).trim()) {
+      $("#rentalClientId").value = "";
+      $("#clientMatchInfo").textContent = "";
+    }
+  }
+
+  function updateRentalClientMatch(source) {
+    if ($("#rentalId").value) {
+      return;
+    }
+
+    const info = $("#clientMatchInfo");
+    const linked = getClient($("#rentalClientId").value);
+    if (linked) {
+      return;
+    }
+
+    const byPhone = source === "phone" ? findClientByPhone($("#rentalClientPhone").value) : null;
+    const byName = findClientsByName($("#rentalClientName").value);
+    const candidate = byPhone || (byName.length === 1 ? byName[0] : null);
+
+    if (candidate) {
+      const details = [candidate.phone, candidate.document].filter(Boolean).join(" · ");
+      info.innerHTML = `
+        <span>Já existe um cliente com ${byPhone ? "este telefone" : "este nome"}: <strong>${escapeHtml(candidate.name)}</strong>${details ? ` (${escapeHtml(details)})` : ""}.</span>
+        <button type="button" data-use-client="${candidate.id}">Usar este cadastro</button>
+      `;
+      return;
+    }
+
+    info.textContent = byName.length > 1
+      ? `Há ${byName.length} clientes com este nome. Informe o telefone ou o CPF/CNPJ para encontrar o cadastro certo.`
+      : "";
+  }
+
+  function handleClientMatchClick(event) {
+    const button = event.target.closest("button[data-use-client]");
+    if (!button) {
+      return;
+    }
+
+    const client = getClient(button.dataset.useClient);
+    if (!client) {
+      return;
+    }
+
+    $("#rentalClientId").value = client.id;
+    $("#rentalClientName").value = client.name || "";
+    if (!$("#rentalClientPhone").value.trim()) {
+      $("#rentalClientPhone").value = client.phone || "";
+    }
+    if (!$("#rentalClientCpf").value.trim()) {
+      $("#rentalClientCpf").value = client.document || "";
+    }
+    if (!$("#rentalClientAddress").value.trim()) {
+      $("#rentalClientAddress").value = client.address || "";
+    }
+    $("#clientMatchInfo").textContent = `Cadastro vinculado: ${client.name}. A locação entra no histórico deste cliente.`;
+    scheduleRentalDraftSave();
   }
 
   function addCurrentRentalItem() {
@@ -1359,9 +1739,8 @@
     delete rental.clientDraft;
 
     if (existing) {
-      // Em locações já gravadas, o status passa a ser consequência do histórico.
-      // O seletor antigo continua visível para compatibilidade, mas não cria uma
-      // quitação sem um recebimento registrado.
+      // Em locações já gravadas, o status do pagamento é consequência do
+      // histórico de recebimentos; editar o pedido não cria uma quitação.
       rental.paymentStatus = getRentalSettlement(existing).status;
       rental.orderNumber = existing.orderNumber;
       rental.createdAt = existing.createdAt;
@@ -1399,6 +1778,7 @@
         });
       }
       showToast(`Locação ${rental.orderNumber} salva como ${statusLabel(rental.status)}.`);
+      clearRentalDraft();
     }
 
     await loadAll();
@@ -1441,8 +1821,14 @@
 
     $("#rentalClientCpf").value = documentDigits ? formatDocument(documentDigits) : "";
 
-    if (!orderDate || !startDate || !endDate || endDate < startDate) {
-      alert("Informe as datas do pedido, retirada/entrega e devolução corretamente.");
+    if (!orderDate || !startDate || !endDate) {
+      alert("Preencha a data do pedido, a data de saída e a data de volta.");
+      return null;
+    }
+
+    if (endDate < startDate) {
+      $("#rentalEndDate").focus();
+      alert("A data de volta não pode ser antes da data de saída.");
       return null;
     }
 
@@ -1483,11 +1869,12 @@
     syncDailyPricingRows();
     const dailyPricing = getCurrentDailyPricingPayload();
     const totals = calculateTotals(lines, discount, freight, deposit, dailyPricing);
-    let paymentStatus = $("#rentalPaymentStatus").value;
-
+    // O status do pagamento vem do valor já recebido; não há seletor para
+    // marcar "pago" sem que o dinheiro tenha sido informado.
+    let paymentStatus = "unpaid";
     if (totals.deposit >= totals.total && totals.total > 0) {
       paymentStatus = "paid";
-    } else if (totals.deposit > 0 && paymentStatus === "unpaid") {
+    } else if (totals.deposit > 0) {
       paymentStatus = "partial";
     }
 
@@ -1607,8 +1994,8 @@
       <article class="receivable-card clickable-item" role="button" tabindex="0" data-receivable-id="${rental.id}">
         <div>
           <h3>${escapeHtml(client?.name || "Cliente não encontrado")}</h3>
-          <p>Entrega: ${formatDate(rental.startDate)}</p>
-          <p>Devolução: ${formatDate(rental.endDate)}</p>
+          <p>Saída: ${formatDate(rental.startDate)}</p>
+          <p>Volta: ${formatDate(rental.endDate)}</p>
         </div>
         <div class="receivable-amount">
           <span>Restante a receber</span>
@@ -1641,8 +2028,8 @@
         <section class="detail-section">
           <h4>Locação</h4>
           <div class="detail-grid">
-            <div class="metric"><span>Data de entrega</span><strong>${formatDate(rental.startDate)}</strong></div>
-            <div class="metric"><span>Data de devolução</span><strong>${formatDate(rental.endDate)}</strong></div>
+            <div class="metric"><span>Saída</span><strong>${formatDate(rental.startDate)}</strong></div>
+            <div class="metric"><span>Volta</span><strong>${formatDate(rental.endDate)}</strong></div>
             <div class="metric"><span>Status da locação</span><strong>${statusLabel(rental.status)}</strong></div>
             <div class="metric"><span>Local</span><strong>${escapeHtml(rental.eventLocation || "-")}</strong></div>
           </div>
@@ -1697,157 +2084,120 @@
     });
   }
 
-  function renderRentalCard(rental) {
-    const client = getClient(rental.clientId);
-    const totals = getRentalTotals(rental);
-    const settlement = getRentalSettlement(rental);
-    const kitSummary = getRentalKitSummary(rental);
-    const items = rental.items
-      .map((line) => {
-        const originQty = line.originKitQty ? `${escapeHtml(line.originKitQty)}x ` : "";
-        const origin = line.originType === "kit" ? ` · origem: ${originQty}${escapeHtml(line.originName || "Conjunto")}` : "";
-        return `${escapeHtml(line.qty)}x ${escapeHtml(line.name)} (${formatMoney(line.unitPrice)})${origin}`;
-      })
-      .join("<br>");
-    const returnProblems = Array.isArray(rental.returnProblems)
-      ? rental.returnProblems
-          .map((problem) => `${escapeHtml(problem.qty)}x ${escapeHtml(problem.name)} - ${escapeHtml(problem.reason)}`)
-          .join("<br>")
-      : "";
-    const statusClass = rental.status === "cancelled" ? "red" : rental.status === "returned" ? "green" : "yellow";
-
-    return `
-      <article class="data-card">
-        <div class="card-top">
-          <div>
-            <h3 class="card-title">Pedido ${escapeHtml(rental.orderNumber)}</h3>
-            <p class="card-subtitle">${escapeHtml(client?.name || "Cliente não encontrado")} · ${formatDate(rental.startDate)} a ${formatDate(rental.endDate)}</p>
-          </div>
-          <div class="badge-row">
-            <span class="badge ${statusClass}">${statusLabel(rental.status)}</span>
-            <span class="badge">${PAYMENT_STATUS[settlement.status] || settlement.status}</span>
-          </div>
-        </div>
-        <div class="metric-grid">
-          <div class="metric"><span>Total final</span><strong>${formatMoney(totals.total)}</strong></div>
-          <div class="metric"><span>Frete</span><strong>${formatMoney(totals.freight)}</strong></div>
-          <div class="metric"><span>Sinal já recebido</span><strong>${formatMoney(totals.deposit)}</strong></div>
-          <div class="metric"><span>Restante</span><strong>${formatMoney(settlement.remaining)}</strong></div>
-        </div>
-        ${rental.dailyPricing?.enabled ? `<p class="muted-text"><strong>Cobranca por dias ativa:</strong> subtotal ${formatMoney(totals.subtotal)}</p>` : ""}
-        ${kitSummary.length ? `<p class="muted-text"><strong>Conjuntos:</strong><br>${kitSummary.map((line) => `${escapeHtml(line.qty)}x ${escapeHtml(line.name)}`).join("<br>")}</p>` : ""}
-        <p class="muted-text">${items}</p>
-        ${rental.eventLocation ? `<p class="muted-text">Local: ${escapeHtml(rental.eventLocation)}</p>` : ""}
-        ${returnProblems ? `<p class="muted-text"><strong>Itens com problema na devolução:</strong><br>${returnProblems}</p>` : ""}
-        <div class="card-actions">
-          <button type="button" data-action="receipt-rental" data-id="${rental.id}">Gerar contrato</button>
-          <button type="button" data-action="edit-rental" data-id="${rental.id}">Editar</button>
-          <button type="button" data-action="mark-delivered" data-id="${rental.id}">Marcar entregue</button>
-          <button type="button" data-action="mark-returned" data-id="${rental.id}">Marcar devolvida</button>
-          <button type="button" data-action="cancel-rental" data-id="${rental.id}">Cancelar</button>
-          <button type="button" class="danger-mini" data-action="delete-rental" data-id="${rental.id}">Excluir</button>
-        </div>
-      </article>
-    `;
-  }
-
   function renderRentalDetailsContent(rental) {
     const client = getClient(rental.clientId);
     const totals = getRentalTotals(rental);
     const settlement = getRentalSettlement(rental);
     const kitSummary = getRentalKitSummary(rental);
-    const items = (rental.items || [])
+    const itemsHtml = (rental.items || [])
       .map((line) => {
         const originQty = line.originKitQty ? `${escapeHtml(line.originKitQty)}x ` : "";
-        const origin = line.originType === "kit" ? ` - origem: ${originQty}${escapeHtml(line.originName || "Conjunto")}` : "";
-        return `${escapeHtml(line.qty)}x ${escapeHtml(line.name)} (${formatMoney(line.unitPrice)})${origin}`;
+        const origin = line.originType === "kit" ? `<small>do conjunto ${originQty}${escapeHtml(line.originName || "Conjunto")}</small>` : "";
+        return `<li><div><strong>${escapeHtml(line.qty)}x ${escapeHtml(line.name)}</strong>${origin}</div><span>${formatMoney(line.unitPrice)} cada</span></li>`;
       })
-      .join("<br>");
+      .join("");
     const returnProblems = Array.isArray(rental.returnProblems)
       ? rental.returnProblems
           .map((problem) => `${escapeHtml(problem.qty)}x ${escapeHtml(problem.name)} - ${escapeHtml(problem.reason)}`)
           .join("<br>")
       : "";
     const statusClass = getRentalStatusBadgeClass(rental.status);
+    const canReceive = settlement.remaining > 0 && !["quote", "cancelled"].includes(rental.status);
+    const canCancel = ["quote", "reserved", "delivered"].includes(rental.status);
+    const actionButton = (action, label, className = "") =>
+      `<button ${className ? `class="${className}" ` : ""}type="button" data-action="${action}" data-id="${rental.id}">${label}</button>`;
+
+    // Uma ação principal por status; as demais ficam em "Outras ações".
+    let primary = null;
+    if (rental.status === "quote") {
+      primary = { text: "Este orçamento não ocupa o estoque. Confirme a reserva para bloquear os itens nas datas do pedido.", action: "confirm-reservation", label: "Confirmar reserva" };
+    } else if (rental.status === "reserved") {
+      primary = { text: `Itens reservados. Saída em ${formatDate(rental.startDate)}.`, action: "mark-delivered", label: "Marcar como entregue" };
+    } else if (rental.status === "delivered") {
+      primary = { text: `Itens com o cliente. Volta prevista em ${formatDate(rental.endDate)}.`, action: "mark-returned", label: "Registrar devolução" };
+    } else if (rental.status === "returned" && canReceive) {
+      primary = { text: `Pedido devolvido. Falta receber ${formatMoney(settlement.remaining)}.`, action: "register-rental-payment", label: "Registrar recebimento" };
+    }
+    const secondaryActions = [
+      canReceive && primary?.action !== "register-rental-payment" ? actionButton("register-rental-payment", "Registrar recebimento") : "",
+      actionButton("receipt-rental", "Gerar contrato"),
+      actionButton("edit-rental", "Editar pedido"),
+      canCancel ? actionButton("cancel-rental", "Cancelar pedido") : "",
+    ].filter(Boolean).join("");
 
     return `
       <div class="rental-detail-modal">
         <div class="card-top">
           <div>
             <h3 class="card-title">Pedido ${escapeHtml(rental.orderNumber || "-")}</h3>
-            <p class="card-subtitle">${escapeHtml(client?.name || "Cliente não encontrado")} - ${formatDate(rental.startDate)} até ${formatDate(rental.endDate)}</p>
+            <p class="card-subtitle">${escapeHtml(client?.name || "Cliente não encontrado")} · ${formatDate(rental.startDate)} até ${formatDate(rental.endDate)}</p>
           </div>
           <div class="badge-row">
             <span class="badge ${statusClass}">${statusLabel(rental.status)}</span>
             <span class="badge">${PAYMENT_STATUS[settlement.status] || settlement.status || "-"}</span>
           </div>
         </div>
-        ${rental.status === "quote" ? `
-          <section class="detail-section">
-            <p class="muted-text">Este orçamento não ocupa o estoque. Confirme a reserva para bloquear os itens nas datas do pedido.</p>
-            <div class="card-actions">
-              <button class="primary-action" type="button" data-action="confirm-reservation">Confirmar reserva</button>
-            </div>
+
+        ${primary ? `
+          <section class="detail-primary" data-rental-actions>
+            <p class="muted-text">${escapeHtml(primary.text)}</p>
+            ${actionButton(primary.action, primary.label, "primary-action")}
           </section>` : ""}
 
         <section class="detail-section">
-          <h4>Dados do cliente</h4>
-          <div class="detail-grid">
-            <div class="metric"><span>Nome</span><strong>${escapeHtml(client?.name || "-")}</strong></div>
-            <div class="metric"><span>${client?.document ? getDocumentLabel(client.document) : "CPF/CNPJ"}</span><strong>${client?.document ? escapeHtml(client.document) : "Documento pendente"}</strong></div>
-            <div class="metric"><span>Telefone</span><strong>${escapeHtml(client?.phone || "-")}</strong></div>
-            <div class="metric"><span>Endereco</span><strong>${escapeHtml(client?.address || "-")}</strong></div>
-          </div>
+          <h4>Itens</h4>
+          ${kitSummary.length ? `<p class="muted-text">Conjuntos: ${kitSummary.map((line) => `${escapeHtml(line.qty)}x ${escapeHtml(line.name)}`).join(", ")}</p>` : ""}
+          ${itemsHtml ? `<ul class="detail-items">${itemsHtml}</ul>` : `<p class="muted-text">Sem itens</p>`}
         </section>
 
         <section class="detail-section">
           <h4>Datas e local</h4>
           <div class="detail-grid">
-            <div class="metric"><span>Data inicial</span><strong>${formatDate(rental.startDate)}</strong></div>
-            <div class="metric"><span>Data final</span><strong>${formatDate(rental.endDate)}</strong></div>
-            <div class="metric"><span>Data do pedido</span><strong>${formatDate(rental.orderDate)}</strong></div>
+            <div class="metric"><span>Saída</span><strong>${formatDate(rental.startDate)}</strong></div>
+            <div class="metric"><span>Volta</span><strong>${formatDate(rental.endDate)}</strong></div>
             <div class="metric"><span>Local</span><strong>${escapeHtml(rental.eventLocation || "-")}</strong></div>
+            <div class="metric"><span>Data do pedido</span><strong>${formatDate(rental.orderDate)}</strong></div>
+          </div>
+        </section>
+
+        ${rental.notes ? `<section class="detail-section"><h4>Observações</h4><p class="muted-text">${escapeHtml(rental.notes)}</p></section>` : ""}
+        ${returnProblems ? `<section class="detail-section"><h4>Itens com problema na devolução</h4><p class="muted-text">${returnProblems}</p></section>` : ""}
+
+        <section class="detail-section">
+          <h4>Cliente</h4>
+          <div class="detail-grid">
+            <div class="metric"><span>Nome</span><strong>${escapeHtml(client?.name || "-")}</strong></div>
+            <div class="metric"><span>Telefone</span><strong>${escapeHtml(client?.phone || "-")}</strong></div>
+            <div class="metric"><span>${client?.document ? getDocumentLabel(client.document) : "CPF/CNPJ"}</span><strong>${client?.document ? escapeHtml(client.document) : "Documento pendente"}</strong></div>
+            <div class="metric"><span>Endereço</span><strong>${escapeHtml(client?.address || "-")}</strong></div>
           </div>
         </section>
 
         <section class="detail-section">
-          <h4>Valores</h4>
+          <h4>Valores e pagamento</h4>
           <div class="metric-grid">
-            <div class="metric"><span>Subtotal</span><strong>${formatMoney(totals.subtotal)}</strong></div>
-            <div class="metric"><span>Desconto</span><strong>${formatMoney(totals.discount)}</strong></div>
-            <div class="metric"><span>Frete</span><strong>${formatMoney(totals.freight)}</strong></div>
             <div class="metric"><span>Total final</span><strong>${formatMoney(totals.total)}</strong></div>
-            <div class="metric"><span>Sinal já recebido</span><strong>${formatMoney(totals.deposit)}</strong></div>
             <div class="metric"><span>Já recebido</span><strong>${formatMoney(settlement.received)}</strong></div>
             <div class="metric"><span>Restante</span><strong>${formatMoney(settlement.remaining)}</strong></div>
-          </div>
-        </section>
-
-        <section class="detail-section">
-          <h4>Pagamento</h4>
-          <div class="detail-grid">
-            <div class="metric"><span>Forma</span><strong>${escapeHtml(rental.paymentMethod || "-")}</strong></div>
-            <div class="metric"><span>Status</span><strong>${PAYMENT_STATUS[settlement.status] || PAYMENT_STATUS.unpaid}</strong></div>
+            <div class="metric"><span>Forma de pagamento</span><strong>${escapeHtml(rental.paymentMethod || "-")}</strong></div>
+            <div class="metric"><span>${rental.dailyPricing?.enabled ? "Subtotal das diárias" : "Subtotal"}</span><strong>${formatMoney(totals.subtotal)}</strong></div>
+            <div class="metric"><span>Desconto</span><strong>${formatMoney(totals.discount)}</strong></div>
+            <div class="metric"><span>Frete</span><strong>${formatMoney(totals.freight)}</strong></div>
+            <div class="metric"><span>Sinal já recebido</span><strong>${formatMoney(totals.deposit)}</strong></div>
             ${rental.paymentReceivedAt ? `<div class="metric"><span>Recebido em</span><strong>${formatReceivedDate(rental.paymentReceivedAt)}</strong></div>` : ""}
           </div>
         </section>
 
-        ${rental.dailyPricing?.enabled ? `<p class="muted-text"><strong>Cobranca por dias ativa:</strong> subtotal ${formatMoney(totals.subtotal)}</p>` : ""}
-        ${kitSummary.length ? `<p class="muted-text"><strong>Conjuntos:</strong><br>${kitSummary.map((line) => `${escapeHtml(line.qty)}x ${escapeHtml(line.name)}`).join("<br>")}</p>` : ""}
-        <p class="muted-text"><strong>Itens alugados:</strong><br>${items || "Sem itens"}</p>
         <section class="detail-section"><h4>Histórico de recebimentos</h4>${renderPaymentTimeline("rental", rental)}</section>
-        ${rental.notes ? `<p class="muted-text"><strong>Observacoes:</strong><br>${escapeHtml(rental.notes)}</p>` : ""}
-        ${returnProblems ? `<p class="muted-text"><strong>Itens com problema na devolução:</strong><br>${returnProblems}</p>` : ""}
 
-        <div class="card-actions rental-detail-actions">
-          <button type="button" data-action="receipt-rental" data-id="${rental.id}">Gerar contrato</button>
-          <button type="button" data-action="edit-rental" data-id="${rental.id}">Editar</button>
-          <button type="button" data-action="mark-delivered" data-id="${rental.id}">Marcar entregue</button>
-          <button type="button" data-action="mark-returned" data-id="${rental.id}">Marcar devolvida</button>
-          <button type="button" data-action="cancel-rental" data-id="${rental.id}">Cancelar</button>
-          ${settlement.remaining > 0 && !["quote", "cancelled"].includes(rental.status) ? `<button type="button" data-action="register-rental-payment" data-id="${rental.id}">Registrar recebimento</button>` : ""}
-          <button type="button" data-action="show-rental-payments" data-id="${rental.id}">Ver pagamentos</button>
-          <button type="button" class="danger-mini" data-action="delete-rental" data-id="${rental.id}">Excluir</button>
+        <section class="detail-section">
+          <h4>Outras ações</h4>
+          <div class="card-actions rental-detail-actions" data-rental-actions>${secondaryActions}</div>
+        </section>
+
+        <div class="detail-danger-zone" data-rental-actions>
+          <p>Excluir apaga o pedido deste aparelho de vez.</p>
+          ${actionButton("delete-rental", "Excluir pedido", "danger-mini")}
         </div>
       </div>
     `;
@@ -1856,7 +2206,7 @@
   function openRentalDetailsModal(rental) {
     openModal("Detalhes da locação", renderRentalDetailsContent(rental));
     $(".rental-detail-modal", $("#modalRoot")).addEventListener("click", async (event) => {
-      const button = event.target.closest(".rental-detail-actions button[data-action], button[data-action='confirm-reservation']");
+      const button = event.target.closest("[data-rental-actions] button[data-action]");
       if (!button) {
         return;
       }
@@ -2241,8 +2591,6 @@
       }
     } else if (action === "register-rental-payment") {
       openRecordPaymentModal("rental", rental);
-    } else if (action === "show-rental-payments") {
-      openRentalDetailsModal(getRental(rental.id) || rental);
     } else if (action === "delete-rental") {
       await deleteRental(rental);
       if (fromModal) {
@@ -2286,6 +2634,10 @@
   }
 
   function loadRentalIntoForm(rental) {
+    if (!$("#rentalId").value) {
+      // Uma nova locação em andamento fica guardada como rascunho.
+      saveRentalDraftNow();
+    }
     const client = getClient(rental.clientId);
     state.editingRentalId = rental.id;
     state.currentRentalItems = rental.items.map((line) => ({ ...line }));
@@ -2309,11 +2661,12 @@
     $("#rentalFreight").value = rental.freight || 0;
     $("#rentalDeposit").value = rental.deposit || 0;
     $("#rentalPaymentMethod").value = rental.paymentMethod || "Pix";
-    $("#rentalPaymentStatus").value = rental.paymentStatus || "unpaid";
     $("#rentalStatus").value = rental.status || "quote";
     $("#rentalNotes").value = rental.notes || "";
     $("#rentalDailyPricingToggle").checked = state.dailyPricingEnabled;
     renderRentalItemsEditor();
+    syncRentalFormMode();
+    renderNotices();
     showView("new-rental");
   }
 
@@ -2421,7 +2774,7 @@
         </label>
         <div class="form-actions">
           <button class="secondary-action" type="button" data-close-modal="true">Cancelar</button>
-          <button class="primary-action red" type="submit">Confirmar devolução</button>
+          <button class="primary-action" type="submit">Confirmar devolução</button>
         </div>
       </form>
     `);
@@ -3229,9 +3582,9 @@
     openModal(`Detalhes do item`, `
       <div class="item-detail-modal">
         <div class="item-detail-tabs" role="tablist" aria-label="Detalhes do item">
-          <button class="tab-btn active" type="button" data-item-tab="info" aria-selected="true">Informacoes</button>
+          <button class="tab-btn active" type="button" data-item-tab="info" aria-selected="true">Informações</button>
           <button class="tab-btn" type="button" data-item-tab="stock" aria-selected="false">Estoque</button>
-          <button class="tab-btn" type="button" data-item-tab="rentals" aria-selected="false">Locacoes</button>
+          <button class="tab-btn" type="button" data-item-tab="rentals" aria-selected="false">Locações</button>
           <button class="tab-btn" type="button" data-item-tab="entries" aria-selected="false">Entradas</button>
           <button class="tab-btn" type="button" data-item-tab="sales" aria-selected="false">Vendas</button>
           <button class="tab-btn" type="button" data-item-tab="edit" aria-selected="false">Editar</button>
@@ -3242,9 +3595,9 @@
             <div class="metric"><span>Nome</span><strong>${escapeHtml(item.name)}</strong></div>
             <div class="metric"><span>Categoria</span><strong>${escapeHtml(item.category || "Item")}</strong></div>
             <div class="metric"><span>Cor</span><strong>${escapeHtml(item.color || "-")}</strong></div>
-            <div class="metric"><span>Valor padrao</span><strong>${formatMoney(item.defaultPrice || 0)}</strong></div>
+            <div class="metric"><span>Valor padrão</span><strong>${formatMoney(item.defaultPrice || 0)}</strong></div>
           </div>
-          <p class="muted-text detail-note">${escapeHtml(item.notes || "Sem observacoes.")}</p>
+          <p class="muted-text detail-note">${escapeHtml(item.notes || "Sem observações.")}</p>
           <div class="card-actions">
             <button class="primary-action" type="button" data-action="add-stock-sale">Registrar venda</button>
           </div>
@@ -3260,7 +3613,7 @@
             <div class="metric"><span>Entregue/alugado</span><strong>${periodStats.delivered}</strong></div>
             <div class="metric"><span>Reservado em datas futuras</span><strong>${stats.futureReserved}</strong></div>
             <div class="metric"><span>Próxima reserva</span><strong>${stats.nextReservationDate ? formatDate(stats.nextReservationDate) : "-"}</strong></div>
-            <div class="metric"><span>Indisponivel</span><strong>${stats.unavailable}</strong></div>
+            <div class="metric"><span>Indisponível</span><strong>${stats.unavailable}</strong></div>
             <div class="metric"><span>Devolvido</span><strong>${stats.returned}</strong></div>
           </div>
           ${renderPeriodUsageBlock(item, periodStats, startDate, endDate)}
@@ -3310,19 +3663,19 @@
               <input name="totalQty" type="number" min="0" inputmode="numeric" required value="${item.totalQty ?? 0}">
             </label>
             <label>
-              Indisponivel
+              Indisponível
               <input name="unavailableQty" type="number" min="0" inputmode="numeric" value="${item.unavailableQty ?? 0}">
             </label>
             <label>
-              Valor padrao
+              Valor padrão
               <input name="defaultPrice" type="number" min="0" step="0.01" inputmode="decimal" value="${item.defaultPrice ?? 0}">
             </label>
             <label class="wide">
-              Observacoes
+              Observações
               <textarea name="notes" rows="3">${escapeHtml(item.notes || "")}</textarea>
             </label>
             <div class="form-actions wide">
-              <button class="primary-action" type="submit">Salvar alteracoes</button>
+              <button class="primary-action" type="submit">Salvar alterações</button>
             </div>
           </form>
         </section>
@@ -5304,22 +5657,80 @@
     }
   }
 
-  async function exportBackup() {
-    await PlanetaDB.setMeta("lastBackupAt", new Date().toISOString());
+  async function downloadBackupFile(suffix = "") {
     const data = await PlanetaDB.exportData();
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: "application/json" });
+    const fileName = `planeta-locacoes-backup-${todayISO()}${suffix ? `-${suffix}` : ""}.json`;
     const url = URL.createObjectURL(blob);
     const link = document.createElement("a");
     link.href = url;
-    link.download = `planeta-locacoes-backup-${todayISO()}.json`;
+    link.download = fileName;
     document.body.appendChild(link);
     link.click();
     link.remove();
-    URL.revokeObjectURL(url);
+    // No iPhone o download pode começar depois do clique; libera o endereço mais tarde.
+    setTimeout(() => URL.revokeObjectURL(url), 60000);
+    return { fileName, size: blob.size };
+  }
 
-    await loadAll();
-    renderBackup();
-    showToast("Backup exportado.");
+  // O backup só conta como feito depois que a pessoa confirma que guardou o arquivo.
+  async function exportBackup() {
+    let file;
+    try {
+      file = await downloadBackupFile();
+    } catch (error) {
+      console.error(error);
+      alert("Não foi possível gerar o arquivo de backup. Tente novamente.");
+      return false;
+    }
+
+    const saved = await askBackupSaved(file);
+    if (saved) {
+      await PlanetaDB.setMeta("lastBackupAt", new Date().toISOString());
+      await PlanetaDB.setMeta("lastBackupFile", file);
+      showToast("Backup registrado.");
+    } else {
+      showToast("Backup não registrado. Gere de novo quando puder guardar o arquivo.");
+    }
+
+    await renderBackup();
+    await renderNotices();
+    return saved;
+  }
+
+  function askBackupSaved(file) {
+    return new Promise((resolve) => {
+      openModal("Guarde o arquivo do backup", `
+        <div class="backup-saved">
+          <p>O arquivo <strong>${escapeHtml(file.fileName)}</strong> (${escapeHtml(formatFileSize(file.size))}) foi gerado.</p>
+          <p class="muted-text">Confira se ele apareceu em Arquivos (pasta Downloads) e, se puder, guarde também no iCloud Drive ou envie para você por e-mail. Só confirme depois de ver o arquivo guardado.</p>
+          <div class="form-actions">
+            <button class="primary-action" type="button" data-backup-answer="yes">Já guardei o arquivo</button>
+            <button class="secondary-action" type="button" data-backup-answer="no">Ainda não</button>
+          </div>
+        </div>
+      `);
+      state.modalCloseHandler = () => resolve(false);
+      $(".backup-saved", $("#modalRoot")).addEventListener("click", (event) => {
+        const button = event.target.closest("button[data-backup-answer]");
+        if (!button) {
+          return;
+        }
+        resolve(button.dataset.backupAnswer === "yes");
+        closeModal();
+      });
+    });
+  }
+
+  function formatFileSize(bytes) {
+    const size = Number(bytes) || 0;
+    if (size < 1024) {
+      return `${size} bytes`;
+    }
+    if (size < 1024 * 1024) {
+      return `${Math.max(1, Math.round(size / 1024))} KB`;
+    }
+    return `${(size / (1024 * 1024)).toLocaleString("pt-BR", { maximumFractionDigits: 1 })} MB`;
   }
 
   function importBackup(event) {
@@ -5347,8 +5758,17 @@
           return;
         }
 
-        if (mode === "SUBSTITUIR" && !confirm("SUBSTITUIR apaga os dados atuais deste aparelho antes de importar. Continuar?")) {
-          return;
+        if (mode === "SUBSTITUIR") {
+          const currentSummary = summarizeBackupData(await PlanetaDB.exportData());
+          if (!confirm(`SUBSTITUIR apaga os dados atuais deste aparelho e deixa somente os do arquivo.\n\nDados atuais deste aparelho:\n${currentSummary}\n\nDados do arquivo:\n${summary}\n\nAntes de apagar, será baixada uma cópia de segurança dos dados atuais. Continuar?`)) {
+            return;
+          }
+
+          const safetyCopy = await downloadBackupFile("antes-de-substituir");
+          if (!confirm(`Cópia de segurança gerada: ${safetyCopy.fileName} (${formatFileSize(safetyCopy.size)}).\n\nConfira se o arquivo foi guardado. Substituir os dados agora?`)) {
+            showToast("Importação cancelada. Nada foi apagado.");
+            return;
+          }
         }
 
         await PlanetaDB.importData(data, { mode: mode === "MESCLAR" ? "merge" : "replace" });
@@ -5410,7 +5830,7 @@
       : "Clientes, locações e gastos não serão apagados.";
     const answer = prompt(`${warning}\n\nDigite ESTOQUE para limpar apenas os itens cadastrados no estoque.`);
 
-    if (answer !== "ESTOQUE") {
+    if (normalizeTypedConfirmation(answer) !== "ESTOQUE") {
       showToast("Limpeza do estoque cancelada.");
       return;
     }
@@ -5427,7 +5847,7 @@
 
   async function clearAllData() {
     const answer = prompt('Digite APAGAR para limpar todos os dados deste aparelho.');
-    if (answer !== "APAGAR") {
+    if (normalizeTypedConfirmation(answer) !== "APAGAR") {
       return;
     }
 
@@ -5440,9 +5860,18 @@
     showToast("Dados locais apagados.");
   }
 
+  // O teclado do iPhone começa a palavra com letra maiúscula; aceita qualquer caixa.
+  function normalizeTypedConfirmation(answer) {
+    return String(answer || "").trim().toUpperCase();
+  }
+
   async function renderBackup() {
     const lastBackup = await PlanetaDB.getMeta("lastBackupAt", null);
-    $("#lastBackupInfo").textContent = lastBackup ? `Último backup: ${formatDateTime(lastBackup)}` : "Nenhum backup exportado neste aparelho.";
+    const lastFile = await PlanetaDB.getMeta("lastBackupFile", null);
+    const fileText = lastFile?.fileName ? ` · ${lastFile.fileName} (${formatFileSize(lastFile.size)})` : "";
+    $("#lastBackupInfo").textContent = lastBackup
+      ? `Último backup guardado: ${formatDateTime(lastBackup)}${fileText}`
+      : "Nenhum backup guardado neste aparelho.";
   }
 
   function getItemStats(item) {
@@ -5705,14 +6134,24 @@
     return { subtotal: roundMoney(subtotal), discount, freight, total, deposit, remaining };
   }
 
+  function runModalCloseHandler() {
+    const handler = state.modalCloseHandler;
+    state.modalCloseHandler = null;
+    if (typeof handler === "function") {
+      handler();
+    }
+  }
+
   function openModal(title, content) {
     closeAppMenu();
+    // Uma janela que substitui outra conta como fechamento da anterior.
+    runModalCloseHandler();
     $("#modalRoot").innerHTML = `
       <div class="modal-backdrop" data-close-modal="true">
         <section class="modal-card" role="dialog" aria-modal="true" aria-label="${escapeAttr(title)}">
           <div class="modal-head">
             <h2>${escapeHtml(title)}</h2>
-            <button class="close-btn" type="button" data-close-modal="true" aria-label="Fechar">×</button>
+            <button class="close-btn" type="button" data-close-modal="true" aria-label="Fechar">${CLOSE_ICON}</button>
           </div>
           <div class="modal-body">${content}</div>
         </section>
@@ -5724,6 +6163,7 @@
   function closeModal() {
     $("#modalRoot").innerHTML = "";
     document.body.classList.remove("modal-open");
+    runModalCloseHandler();
   }
 
   function fillSelect(select, values, allLabel) {
@@ -5824,14 +6264,16 @@
     const info = $("#clientMatchInfo");
 
     const isEditingRental = Boolean($("#rentalId").value);
-    if (!isEditingRental) {
-      $("#rentalClientId").value = "";
-    }
-    info.textContent = "";
-
     if (!documentDigits) {
       return;
     }
+
+    const linked = getClient($("#rentalClientId").value);
+    const keepsLinkedWithoutDocument = !isEditingRental && linked && !onlyDigits(linked.document);
+    if (!isEditingRental && !keepsLinkedWithoutDocument) {
+      $("#rentalClientId").value = "";
+    }
+    info.textContent = "";
 
     if (!isValidDocument(documentDigits)) {
       info.textContent = getDocumentValidationMessage(documentDigits);
@@ -5840,6 +6282,11 @@
 
     cpfInput.value = formatDocument(documentDigits);
     const client = findClientByDocumentDigits(documentDigits);
+
+    if (!client && keepsLinkedWithoutDocument) {
+      info.textContent = `${getDocumentLabel(documentDigits)} válido. Ele será adicionado ao cadastro de ${linked.name} ao salvar.`;
+      return;
+    }
 
     if (!client) {
       info.textContent = `${getDocumentLabel(documentDigits)} válido. Um novo cliente será criado ao salvar a locação.`;

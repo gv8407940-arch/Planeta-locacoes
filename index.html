@@ -2,7 +2,7 @@
 <html lang="pt-BR">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
   <meta name="theme-color" content="#0b4ea2">
   <meta name="mobile-web-app-capable" content="yes">
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
-  <link rel="stylesheet" href="style.css?v=42">
+  <link rel="stylesheet" href="style.css?v=44">
 </head>
 <body>
   <div class="app-shell">
@@ -39,7 +39,7 @@
     <aside id="appMenu" class="app-menu" aria-label="Navegação principal" aria-hidden="true">
       <div class="app-menu-head">
         <strong>Menu</strong>
-        <button id="menuClose" class="close-btn" type="button" aria-label="Fechar menu">x</button>
+        <button id="menuClose" class="close-btn" type="button" aria-label="Fechar menu"><svg class="close-icon" viewBox="0 0 24 24" width="20" height="20" aria-hidden="true" focusable="false"><path d="M6 6l12 12M18 6L6 18" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg></button>
       </div>
       <nav class="app-nav" aria-label="Telas do sistema">
         <button class="nav-btn active" type="button" data-view="dashboard">Início</button>
@@ -60,11 +60,12 @@
       <section id="view-dashboard" class="view active" aria-labelledby="dashboardTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Visão geral</p>
             <h2 id="dashboardTitle">Resumo do dia</h2>
           </div>
           <button class="primary-action" type="button" data-shortcut-view="new-rental">Nova locação</button>
         </div>
+
+        <div id="homeNotices" class="notice-stack"></div>
 
         <div id="dashboardStats" class="kpi-grid"></div>
 
@@ -88,7 +89,6 @@
       <section id="view-stock" class="view" aria-labelledby="stockTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Itens, forros e conjuntos</p>
             <h2 id="stockTitle">Estoque</h2>
           </div>
           <div class="stock-actions">
@@ -149,7 +149,6 @@
       <section id="view-kits" class="view" aria-labelledby="kitsTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Kits rápidos para locação</p>
             <h2 id="kitsTitle">Conjuntos</h2>
           </div>
           <button id="newKitBtn" class="primary-action" type="button">Cadastrar conjunto</button>
@@ -161,7 +160,6 @@
       <section id="view-clients" class="view" aria-labelledby="clientsTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Cadastro e histórico</p>
             <h2 id="clientsTitle">Clientes</h2>
           </div>
           <button id="newClientBtn" class="primary-action" type="button">Cadastrar cliente</button>
@@ -180,11 +178,12 @@
       <section id="view-new-rental" class="view" aria-labelledby="newRentalTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Pedido, reserva ou orçamento</p>
             <h2 id="newRentalTitle">Nova locação</h2>
           </div>
           <button id="resetRentalBtn" class="ghost-action" type="button">Limpar formulário</button>
         </div>
+
+        <div id="rentalNotices" class="notice-stack"></div>
 
         <form id="rentalForm" class="form-panel">
           <input id="rentalId" type="hidden">
@@ -198,17 +197,18 @@
             <div class="form-grid">
               <label>
                 Nome
-                <input id="rentalClientName" type="text" required placeholder="Nome do cliente">
+                <input id="rentalClientName" type="text" required placeholder="Nome do cliente" list="rentalClientOptions" autocomplete="off" autocapitalize="words">
               </label>
+              <datalist id="rentalClientOptions"></datalist>
 
               <label>
                 CPF ou CNPJ (opcional)
-                <input id="rentalClientCpf" type="text" inputmode="numeric" autocomplete="off" placeholder="000.000.000-00 ou 00.000.000/0000-00">
+                <input id="rentalClientCpf" type="text" inputmode="numeric" autocomplete="off" placeholder="Somente números">
               </label>
 
               <label>
                 Telefone/WhatsApp
-                <input id="rentalClientPhone" type="tel" placeholder="(62) 99999-0000">
+                <input id="rentalClientPhone" type="tel" autocomplete="off" placeholder="(62) 99999-0000">
               </label>
 
               <label class="wide">
@@ -216,7 +216,7 @@
                 <input id="rentalClientAddress" type="text" placeholder="Opcional">
               </label>
 
-              <p id="clientMatchInfo" class="muted-text wide"></p>
+              <div id="clientMatchInfo" class="client-match muted-text wide" aria-live="polite"></div>
             </div>
           </section>
 
@@ -227,13 +227,15 @@
             </label>
 
             <label>
-              Data de retirada ou entrega
+              Data de saída
               <input id="rentalStartDate" type="date" required>
+              <span class="field-hint">Dia da entrega ou da retirada pelo cliente.</span>
             </label>
 
             <label>
-              Data de devolução ou retirada
+              Data de volta
               <input id="rentalEndDate" type="date" required>
+              <span class="field-hint">Dia da devolução ou da busca.</span>
             </label>
 
             <label class="wide">
@@ -276,11 +278,11 @@
             <div id="rentalItemsEditor" class="line-list"></div>
           </section>
 
-          <section class="line-editor daily-pricing-panel" aria-label="Cobranca por dias">
+          <section class="line-editor daily-pricing-panel" aria-label="Cobrança por dias">
             <div class="panel-head">
               <div>
-                <h3>Cobranca por dias</h3>
-                <p class="muted-text">Ative somente quando quiser cobrar valores diferentes por diaria.</p>
+                <h3>Cobrança por dias</h3>
+                <p class="muted-text">Ative somente quando quiser cobrar valores diferentes por diária.</p>
               </div>
               <label class="switch-label">
                 <span>Cobrar por dias</span>
@@ -304,7 +306,7 @@
             <label>
               Sinal já recebido
               <input id="rentalDeposit" type="number" inputmode="decimal" min="0" step="0.01" value="0">
-              <span class="field-hint">Preencha somente quando o dinheiro já tiver sido recebido.</span>
+              <span class="field-hint">Preencha somente quando o dinheiro já tiver sido recebido. Se o cliente já pagou tudo, informe o valor total.</span>
             </label>
 
             <label>
@@ -317,26 +319,6 @@
               </select>
             </label>
 
-            <label>
-              Status do pagamento
-              <select id="rentalPaymentStatus">
-                <option value="unpaid">Não pago</option>
-                <option value="partial">Sinal pago</option>
-                <option value="paid">Pago completo</option>
-              </select>
-            </label>
-
-            <label>
-              Status da locação
-              <select id="rentalStatus">
-                <option value="quote">Orçamento</option>
-                <option value="reserved">Reservado</option>
-                <option value="delivered">Entregue/alugado</option>
-                <option value="returned">Devolvido</option>
-                <option value="cancelled">Cancelado</option>
-              </select>
-            </label>
-
             <label class="wide">
               Observações
               <textarea id="rentalNotes" rows="3" placeholder="Condições, combinado com cliente ou detalhes da entrega"></textarea>
@@ -345,19 +327,38 @@
 
           <div id="rentalTotals" class="totals-box"></div>
 
+          <p id="rentalEditStatus" class="muted-text form-status-note" hidden></p>
+
           <div class="form-actions">
-            <button class="secondary-action" type="button" id="generateContractBtn">Gerar contrato</button>
-            <button class="secondary-action" type="button" id="saveQuoteBtn">Salvar orçamento</button>
             <button class="primary-action" type="button" id="saveReservationBtn">Confirmar reserva</button>
-            <button class="primary-action red" type="submit">Salvar com status atual</button>
+            <button class="primary-action" type="button" id="saveRentalChangesBtn" hidden>Salvar alterações</button>
+            <button class="secondary-action" type="button" id="saveQuoteBtn">Salvar orçamento</button>
+            <button class="secondary-action" type="button" id="generateContractBtn">Gerar contrato</button>
           </div>
+
+          <details id="rentalStatusOptions" class="status-options">
+            <summary>Salvar com outro status</summary>
+            <p class="muted-text">Use para registrar um pedido antigo que já foi entregue, devolvido ou cancelado.</p>
+            <div class="status-options-row">
+              <label>
+                Status da locação
+                <select id="rentalStatus">
+                  <option value="quote">Orçamento</option>
+                  <option value="reserved">Reservado</option>
+                  <option value="delivered">Entregue/alugado</option>
+                  <option value="returned">Devolvido</option>
+                  <option value="cancelled">Cancelado</option>
+                </select>
+              </label>
+              <button class="secondary-action" type="button" id="saveWithStatusBtn">Salvar com este status</button>
+            </div>
+          </details>
         </form>
       </section>
 
       <section id="view-rentals" class="view" aria-labelledby="rentalsTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Pedidos e comprovantes</p>
             <h2 id="rentalsTitle">Locações</h2>
           </div>
           <button class="primary-action" type="button" data-shortcut-view="new-rental">Nova locação</button>
@@ -391,7 +392,6 @@
       <section id="view-receivables" class="view" aria-labelledby="receivablesTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Pagamentos pendentes</p>
             <h2 id="receivablesTitle">A Receber</h2>
           </div>
         </div>
@@ -403,7 +403,6 @@
       <section id="view-expenses" class="view" aria-labelledby="expensesTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Despesas da empresa</p>
             <h2 id="expensesTitle">Gastos</h2>
           </div>
           <div class="badge-row">
@@ -451,7 +450,6 @@
       <section id="view-payment-review" class="view" aria-labelledby="paymentReviewTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Histórico financeiro local</p>
             <h2 id="paymentReviewTitle">Revisar pagamentos</h2>
           </div>
         </div>
@@ -465,7 +463,6 @@
       <section id="view-finance" class="view" aria-labelledby="financeTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Entradas, gastos e parcelas</p>
             <h2 id="financeTitle">Relatório Financeiro</h2>
             <p id="financePeriodRange" class="muted-text finance-period-range"></p>
           </div>
@@ -485,7 +482,7 @@
               <input id="financeMonthPicker" type="month">
             </label>
             <div id="financePresetControl" class="finance-preset-grid" hidden>
-              <button class="finance-preset-btn" type="button" data-finance-preset="30d">Último mês</button>
+              <button class="finance-preset-btn" type="button" data-finance-preset="30d">Últimos 30 dias</button>
               <button class="finance-preset-btn" type="button" data-finance-preset="3m">Últimos 3 meses</button>
               <button class="finance-preset-btn" type="button" data-finance-preset="6m">Últimos 6 meses</button>
               <button class="finance-preset-btn" type="button" data-finance-preset="12m">Últimos 12 meses</button>
@@ -575,7 +572,6 @@
       <section id="view-backup" class="view" aria-labelledby="backupTitle">
         <div class="section-head">
           <div>
-            <p class="section-kicker">Dados locais deste aparelho</p>
             <h2 id="backupTitle">Backup</h2>
           </div>
         </div>
@@ -631,6 +627,6 @@
   <script src="jspdf.umd.min.js?v=39"></script>
   <script src="db.js?v=39"></script>
   <script src="disponibilidade.js?v=43"></script>
-  <script src="app.js?v=43"></script>
+  <script src="app.js?v=44"></script>
 </body>
 </html>
