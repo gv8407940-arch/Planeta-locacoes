@@ -473,6 +473,10 @@ main {
   margin-top: 12px;
 }
 
+.finance-basis-hint {
+  margin: 10px 0 0;
+}
+
 .finance-period-controls label {
   max-width: 360px;
 }

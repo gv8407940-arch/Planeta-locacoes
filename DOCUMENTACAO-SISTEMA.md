@@ -43,7 +43,7 @@ O site publicado é [Planeta Locações](https://gv8407940-arch.github.io/Planet
 7. **A Receber:** lista pendências de locações elegíveis e dá acesso a detalhes e ações de recebimento. Não confundir com uma lista universal de todas as vendas a prazo.
 8. **Gastos:** lançamentos de despesas, investimentos e parcelas, com histórico de pagamentos e abatimentos quando aplicável.
 9. **Revisar pagamentos:** oferece revisão e migração de registros históricos. Datas sugeridas não são prova da data efetiva do pagamento.
-10. **Relatório Financeiro:** filtros por mês ou períodos predefinidos, indicadores, movimentos e gráficos. Os valores dependem dos dados e filtros selecionados.
+10. **Relatório Financeiro:** duas formas de contar os meses — "pelo dia do pagamento" (caixa: quando o dinheiro entrou ou saiu) e "pelo dia do evento" (aluguel no mês em que acontece); filtros por mês ou períodos predefinidos, indicadores, movimentos e gráficos. Os valores dependem dos dados e filtros selecionados.
 11. **Backup:** exporta e importa dados. A importação pode mesclar ou substituir informações; leia os avisos antes de confirmar. O backup só é registrado como feito depois que a pessoa toca "Já guardei o arquivo".
 
 ## 4. Estoque e disponibilidade
@@ -87,6 +87,7 @@ O documento opcional é normalizado e validado por `formatDocument`, `isValidCpf
 - Uma venda pode ser recebida em caixa/conta, ficar a receber ou compensar dívida de fornecedor. Antes de alterar ou excluir uma venda, teste seus efeitos em estoque, pagamento vinculado e dívida.
 - `parseMoneyValue`, `toNumber`, `roundMoney` e `formatMoney` tratam interpretação, conversão, arredondamento e apresentação. Verifique cada entrada financeira antes de introduzir novos formatos.
 - Os filtros incluem mês específico, 30 dias, 3, 6 e 12 meses. Verifique o uso das datas de cada movimento ao modificar o relatório.
+- O relatório tem duas bases (`state.financeBasis`, começa sempre em `cash`). **Pelo dia do pagamento** (`cash`) é a visão original, feita por `getFinanceMovements`: cada recebimento ou pagamento conta na data em que aconteceu. **Pelo dia do evento** (`event`) é feita por `getEventFinanceRecords` e `renderFinanceByEvent`: cada locação conta uma única vez, com o valor total, no mês da data de início (`startDate`, ou `orderDate` se faltar), mostrando quanto já foi recebido e quanto falta; gastos contam pela data de vencimento (`getExpenseDate`) com o valor total; vendas pela data da venda. Locações que atravessam a virada do mês contam inteiras no mês de início. Nessa visão o filtro "Tipo" fica oculto; o de categoria continua valendo.
 
 Não use indicadores do relatório como substituto de conferência contábil ou de extrato bancário. Dados antigos, datas sugeridas e lançamentos manuais precisam de revisão pelo usuário.
 
@@ -133,7 +134,7 @@ Teste ambos os caminhos com poucos e muitos itens, observações longas, dados a
 
 ## 10. PWA, cache e publicação
 
-Nesta versão, o cache declarado é `planeta-locacoes-v44`; `app.js` e `style.css` são carregados com `?v=44`, `disponibilidade.js` com `?v=43`, e outros recursos conservam versões próprias. O `index.html` usa `viewport-fit=cover`; a barra superior é fixa e respeita a área segura do iPhone (`env(safe-area-inset-*)`). O manifest usa `./index.html?v=39` como início. Esses valores são independentes e podem mudar; confira os arquivos antes de publicar.
+Nesta versão, o cache declarado é `planeta-locacoes-v45`; `app.js` e `style.css` são carregados com `?v=45`, `disponibilidade.js` com `?v=43`, e outros recursos conservam versões próprias. O `index.html` usa `viewport-fit=cover`; a barra superior é fixa e respeita a área segura do iPhone (`env(safe-area-inset-*)`). O manifest usa `./index.html?v=39` como início. Esses valores são independentes e podem mudar; confira os arquivos antes de publicar.
 
 O service worker pré-armazena recursos em `APP_ASSETS`, usa rede primeiro para documentos com fallback em cache e cache primeiro para outros recursos da mesma origem. A instalação pode falhar se algum recurso obrigatório de `cache.addAll` não puder ser obtido. Uma resposta HTTP de erro não equivale necessariamente a uma falha de rede. O navegador pode remover dados de cache ou armazenamento; não prometa disponibilidade offline absoluta.
 

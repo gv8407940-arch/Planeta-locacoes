@@ -80,6 +80,7 @@
     financePeriodMode: "month",
     financeMonth: "",
     financePreset: "30d",
+    financeBasis: "cash",
     modalCloseHandler: null,
   };
 
@@ -176,6 +177,9 @@
     });
     $$("[data-finance-preset]").forEach((button) => {
       button.addEventListener("click", () => setFinancePreset(button.dataset.financePreset));
+    });
+    $$("[data-finance-basis]").forEach((button) => {
+      button.addEventListener("click", () => setFinanceBasis(button.dataset.financeBasis));
     });
     $("#financeMonthPicker").addEventListener("change", handleFinanceMonthChange);
     $("#financeTypeFilter").addEventListener("change", renderFinance);
@@ -546,8 +550,26 @@
       button.classList.toggle("active", isActive);
       button.setAttribute("aria-pressed", String(isActive));
     });
-    $("#financeTitle").textContent = `Relatório financeiro: ${period.label}`;
+    const isEventBasis = state.financeBasis === "event";
+    $$("[data-finance-basis]").forEach((button) => {
+      const isActive = button.dataset.financeBasis === state.financeBasis;
+      button.classList.toggle("active", isActive);
+      button.setAttribute("aria-pressed", String(isActive));
+    });
+    $("#financeBasisHint").textContent = isEventBasis
+      ? "Cada aluguel conta no mês em que o evento acontece (data de início), não importa quando foi pago. Gastos contam pela data de vencimento e vendas pela data da venda."
+      : "Cada valor conta no mês em que o dinheiro entrou ou saiu do caixa. Um aluguel de dezembro pago em novembro aparece em novembro.";
+    $("#financeTypeFilterControl").hidden = isEventBasis;
+    $("#financeMixTitle").textContent = isEventBasis ? "Aluguéis x vendas x custos x investimentos" : "Entradas x custos x investimentos";
+    $("#rentalRevenueTitle").textContent = isEventBasis ? "Aluguéis do período: recebido x a receber" : "Receitas das locações";
+    $("#financeListTitle").textContent = isEventBasis ? "Aluguéis, vendas e gastos do período" : "Movimentações";
+    $("#financeTitle").textContent = `Relatório financeiro: ${period.label}${isEventBasis ? " · pelo dia do evento" : ""}`;
     $("#financePeriodRange").textContent = `${formatDate(period.startDate)} até ${formatDate(period.endDate)}`;
+  }
+
+  function setFinanceBasis(basis) {
+    state.financeBasis = basis === "event" ? "event" : "cash";
+    renderFinance();
   }
 
   function setFinancePeriodMode(mode) {
@@ -4902,6 +4924,10 @@
   function renderFinance() {
     const period = getFinancePeriod();
     syncFinancePeriodControls(period);
+    if (state.financeBasis === "event") {
+      renderFinanceByEvent(period);
+      return;
+    }
     const allMovements = getFinanceMovements();
     const movements = allMovements.filter((movement) => isMovementInFinanceFilters(movement, period));
     const incomeTotal = movements
@@ -5087,6 +5113,185 @@
         `;
       })
       .join("");
+  }
+
+  // Visão "pelo dia do evento": cada registro conta uma única vez, no mês em que acontece
+  // (aluguel pela data de início, gasto pelo vencimento, venda pela data da venda),
+  // com o valor total, independente de quando o dinheiro entrou ou saiu.
+  function getEventFinanceRecords() {
+    const records = [];
+    state.rentals.filter(isRentalFinancialEntry).forEach((rental) => {
+      const client = getClient(rental.clientId);
+      const settlement = getRentalSettlement(rental);
+      const receipts = [
+        ...(settlement.legacyAmount ? [{ amount: settlement.legacyAmount, date: settlement.legacyDate, paymentMethod: rental.paymentMethod || "-" }] : []),
+        ...settlement.records,
+      ];
+      records.push({
+        id: `event-rental-${rental.id}`, source: "rental", category: "Locações", title: `Pedido ${rental.orderNumber}`,
+        clientName: client?.name || "Cliente não encontrado",
+        itemText: (rental.items || []).map((line) => `${line.qty}x ${line.name}`).join(", "),
+        date: rental.startDate || rental.orderDate || "", startDate: rental.startDate, endDate: rental.endDate,
+        amount: settlement.total, received: settlement.received, remaining: settlement.remaining,
+        paymentStatus: settlement.status,
+        receipts: receipts.map((payment) => ({ amount: toNumber(payment.amount), date: payment.date, paymentMethod: payment.paymentMethod || "-" })),
+      });
+    });
+
+    state.stockMovements
+      .filter((sale) => sale.type === "sale")
+      .forEach((sale) => {
+        const receiptType = sale.receiptType || "cash";
+        const item = getItem(sale.itemId);
+        records.push({
+          id: `event-sale-${sale.id}`, source: "product-sale", category: "Venda de produtos",
+          title: sale.itemName || item?.name || "Produto vendido",
+          type: receiptType === "supplier-offset" ? "supplier-offset" : receiptType === "receivable" ? "pending-income" : "income",
+          amount: toNumber(sale.amount), date: sale.date,
+          paymentMethod: receiptType === "supplier-offset" ? "Compensado com fornecedor" : sale.paymentMethod || "-",
+          buyer: sale.buyer || "", supplier: sale.supplier || "", notes: sale.notes || "",
+          qty: toNumber(sale.qty), unitPrice: toNumber(sale.unitPrice), receiptType,
+        });
+      });
+
+    state.expenses.forEach((expense) => {
+      const settlement = getExpenseSettlement(expense);
+      records.push({
+        id: `event-expense-${expense.id}`, source: "expense", expenseId: expense.id, category: expense.category || "Sem categoria",
+        expenseType: normalizeExpenseType(expense), title: expense.description || "Gasto sem descrição",
+        status: settlement.status, kind: expense.kind || "manual", installmentNumber: expense.installmentNumber,
+        installmentTotal: expense.installmentTotal, date: getExpenseDate(expense),
+        amount: settlement.total, settled: settlement.settled, remaining: settlement.remaining,
+        paymentMethod: expense.paymentMethod || "-", notes: expense.notes || "",
+      });
+    });
+    return records.sort((a, b) => String(b.date).localeCompare(String(a.date)));
+  }
+
+  function renderFinanceByEvent(period) {
+    const category = $("#financeCategoryFilter").value;
+    const records = getEventFinanceRecords().filter((record) =>
+      isDateInFinancePeriod(record.date, period) && (!category || record.category === category)
+    );
+    const sum = (list, getValue = (record) => record.amount) => roundMoney(list.reduce((total, record) => total + toNumber(getValue(record)), 0));
+    const rentals = records.filter((record) => record.source === "rental");
+    const sales = records.filter((record) => record.source === "product-sale");
+    const expenses = records.filter((record) => record.source === "expense");
+    const costs = expenses.filter((record) => record.expenseType === "cost");
+    const investments = expenses.filter((record) => record.expenseType === "investment");
+
+    const rentalTotal = sum(rentals);
+    const rentalReceived = sum(rentals, (record) => record.received);
+    const rentalRemaining = sum(rentals, (record) => record.remaining);
+    const salesTotal = sum(sales);
+    const revenueTotal = roundMoney(rentalTotal + salesTotal);
+    const costTotal = sum(costs);
+    const investmentTotal = sum(investments);
+    const expenseTotal = roundMoney(costTotal + investmentTotal);
+    const expenseSettled = sum(expenses, (record) => record.settled);
+    const expenseRemaining = sum(expenses, (record) => record.remaining);
+
+    $("#financeStats").innerHTML = [
+      ["Aluguéis no período", rentals.length],
+      ["Valor dos aluguéis", formatMoney(rentalTotal)],
+      ["Já recebido desses aluguéis", formatMoney(rentalReceived)],
+      ["Falta receber desses aluguéis", formatMoney(rentalRemaining)],
+      ["Vendas de produtos", formatMoney(salesTotal)],
+      ["Total ganho (aluguéis + vendas)", formatMoney(revenueTotal)],
+      ["Total de gastos", formatMoney(expenseTotal)],
+      ["Custos", formatMoney(costTotal)],
+      ["Investimentos", formatMoney(investmentTotal)],
+      ["Gastos já pagos", formatMoney(expenseSettled)],
+      ["Gastos ainda a pagar", formatMoney(expenseRemaining)],
+      ["Lucro (ganhos − custos)", formatMoney(revenueTotal - costTotal)],
+      ["Resultado (ganhos − todos os gastos)", formatMoney(revenueTotal - expenseTotal)],
+    ]
+      .map(([label, value]) => `<article class="kpi-card"><span>${label}</span><strong>${value}</strong></article>`)
+      .join("");
+
+    $("#upcomingFinanceList").innerHTML = renderUpcomingExpenses(period);
+    $("#overdueFinanceList").innerHTML = renderOverdueExpenses(period);
+    $("#financeList").innerHTML = records.length
+      ? records.map(renderEventFinanceCard).join("")
+      : emptyState("Nenhum aluguel, venda ou gasto neste período.");
+
+    drawPieChart("financeMixChart", "financeMixLegend", [
+      { label: "Aluguéis", value: rentalTotal, color: "#138a43" },
+      { label: "Vendas", value: salesTotal, color: "#6b4fa1" },
+      { label: "Custos", value: costTotal, color: "#df1f2d" },
+      { label: "Investimentos", value: investmentTotal, color: "#0b4ea2" },
+    ]);
+    drawPieChart("categoryExpenseChart", "categoryExpenseLegend", groupChartData(expenses, (record) => record.category || "Sem categoria"));
+    drawPieChart("expenseStatusChart", "expenseStatusLegend", [
+      { label: "Pagos", value: expenseSettled, color: "#138a43" },
+      { label: "Pendentes", value: expenseRemaining, color: "#b86900" },
+    ]);
+    drawPieChart("rentalRevenueChart", "rentalRevenueLegend", [
+      { label: "Recebido", value: rentalReceived, color: "#138a43" },
+      { label: "A receber", value: rentalRemaining, color: "#b86900" },
+    ]);
+  }
+
+  function renderEventFinanceCard(record) {
+    if (record.source === "rental") {
+      const receiptsText = record.receipts.length
+        ? record.receipts.map((payment) => `${formatMoney(payment.amount)} em ${formatDate(payment.date)} (${escapeHtml(payment.paymentMethod)})`).join(" · ")
+        : "Nenhum recebimento registrado";
+      const statusClass = record.paymentStatus === "paid" ? "green" : record.paymentStatus === "partial" ? "blue" : "yellow";
+      return `
+        <article class="data-card">
+          <div class="card-top">
+            <div>
+              <h3 class="card-title">Aluguel - ${escapeHtml(record.title)}</h3>
+              <p class="card-subtitle">${escapeHtml(record.clientName)} · evento ${formatDate(record.startDate)} a ${formatDate(record.endDate)}</p>
+            </div>
+            <div class="badge-row">
+              <span class="badge ${statusClass}">${PAYMENT_STATUS[record.paymentStatus] || record.paymentStatus}</span>
+            </div>
+          </div>
+          <div class="metric-grid">
+            <div class="metric"><span>Valor do aluguel</span><strong>${formatMoney(record.amount)}</strong></div>
+            <div class="metric"><span>Já recebido</span><strong>${formatMoney(record.received)}</strong></div>
+            <div class="metric"><span>Falta receber</span><strong>${formatMoney(record.remaining)}</strong></div>
+            <div class="metric"><span>Data do evento</span><strong>${formatDate(record.date)}</strong></div>
+          </div>
+          <p class="muted-text"><strong>Recebimentos:</strong> ${receiptsText}</p>
+          <p class="muted-text">${escapeHtml(record.itemText || "Sem itens")}</p>
+        </article>
+      `;
+    }
+
+    if (record.source === "product-sale") {
+      return renderFinanceMovementCard(record);
+    }
+
+    const statusClass = record.status === "paid" ? "green" : record.status === "overdue" ? "red" : "yellow";
+    return `
+      <article class="data-card">
+        <div class="card-top">
+          <div>
+            <h3 class="card-title">${escapeHtml(record.title)}</h3>
+            <p class="card-subtitle">${escapeHtml(record.category)} · vencimento ${formatDate(record.date)}</p>
+          </div>
+          <div class="badge-row">
+            <span class="badge ${record.expenseType === "investment" ? "" : "yellow"}">${expenseTypeLabel(record.expenseType)}</span>
+            <span class="badge ${statusClass}">${EXPENSE_STATUS[record.status] || record.status}</span>
+          </div>
+        </div>
+        <div class="metric-grid">
+          <div class="metric"><span>Valor do gasto</span><strong>${formatMoney(record.amount)}</strong></div>
+          <div class="metric"><span>Já pago</span><strong>${formatMoney(record.settled)}</strong></div>
+          <div class="metric"><span>Falta pagar</span><strong>${formatMoney(record.remaining)}</strong></div>
+          <div class="metric"><span>Parcela</span><strong>${record.installmentTotal ? `${record.installmentNumber}/${record.installmentTotal}` : "-"}</strong></div>
+        </div>
+        ${record.notes ? `<p class="muted-text">Obs.: ${escapeHtml(record.notes)}</p>` : ""}
+        <div class="card-actions">
+          <button type="button" data-action="edit-expense" data-id="${record.expenseId}">Editar</button>
+          ${record.status !== "paid" ? `<button type="button" data-action="mark-expense-paid" data-id="${record.expenseId}">Marcar pago</button>` : ""}
+          <button type="button" class="danger-mini" data-action="delete-expense" data-id="${record.expenseId}">Excluir</button>
+        </div>
+      </article>
+    `;
   }
 
   function getFinanceMovements() {

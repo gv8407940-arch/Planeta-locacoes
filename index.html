@@ -16,7 +16,7 @@
   <link rel="apple-touch-icon" sizes="180x180" href="icon-180.png">
   <link rel="icon" type="image/png" sizes="192x192" href="icon-192.png">
   <link rel="icon" type="image/png" sizes="512x512" href="icon-512.png">
-  <link rel="stylesheet" href="style.css?v=44">
+  <link rel="stylesheet" href="style.css?v=45">
 </head>
 <body>
   <div class="app-shell">
@@ -468,6 +468,17 @@
           </div>
         </div>
 
+        <section class="panel finance-period-panel" aria-label="Forma de contar os meses">
+          <div class="panel-head">
+            <h3>Como contar os meses</h3>
+          </div>
+          <div class="finance-period-modes" role="group" aria-label="Forma de contar os meses">
+            <button class="finance-period-mode active" type="button" data-finance-basis="cash" aria-pressed="true">Pelo dia do pagamento</button>
+            <button class="finance-period-mode" type="button" data-finance-basis="event" aria-pressed="false">Pelo dia do evento</button>
+          </div>
+          <p id="financeBasisHint" class="muted-text finance-basis-hint"></p>
+        </section>
+
         <section class="panel finance-period-panel" aria-label="Período do relatório financeiro">
           <div class="panel-head">
             <h3>Período do relatório</h3>
@@ -495,7 +506,7 @@
         <div class="chart-grid">
           <section class="panel chart-panel">
             <div class="panel-head">
-              <h3>Entradas x custos x investimentos</h3>
+              <h3 id="financeMixTitle">Entradas x custos x investimentos</h3>
             </div>
             <canvas id="financeMixChart" height="230"></canvas>
             <div id="financeMixLegend" class="chart-legend"></div>
@@ -519,7 +530,7 @@
 
           <section class="panel chart-panel">
             <div class="panel-head">
-              <h3>Receitas das locações</h3>
+              <h3 id="rentalRevenueTitle">Receitas das locações</h3>
             </div>
             <canvas id="rentalRevenueChart" height="230"></canvas>
             <div id="rentalRevenueLegend" class="chart-legend"></div>
@@ -527,7 +538,7 @@
         </div>
 
         <div class="toolbar finance-detail-filters">
-          <label>
+          <label id="financeTypeFilterControl">
             Tipo
             <select id="financeTypeFilter">
               <option value="">Todos</option>
@@ -563,7 +574,7 @@
 
         <section class="panel">
           <div class="panel-head">
-            <h3>Movimentações</h3>
+            <h3 id="financeListTitle">Movimentações</h3>
           </div>
           <div id="financeList" class="data-list rentals-list"></div>
         </section>
@@ -627,6 +638,6 @@
   <script src="jspdf.umd.min.js?v=39"></script>
   <script src="db.js?v=39"></script>
   <script src="disponibilidade.js?v=43"></script>
-  <script src="app.js?v=44"></script>
+  <script src="app.js?v=45"></script>
 </body>
 </html>
